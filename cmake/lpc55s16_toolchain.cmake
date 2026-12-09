@@ -9,14 +9,8 @@
 #  * included within the root folder of this work.
 #  */
 
-# CMake toolchain file for cross-compiling spsec_core to the LPC55S16
-# (Cortex-M33, no FPU on this part). Used by both the lpc55s16-* CMake
-# presets and tests/run_cross_compile_lpc55s16.sh.
-#
-# This is a library-only cross-compile: no application main.c, no linker
-# script, no SDK is required to build spsec_core as a static library.
-# A real firmware image additionally needs the MCUXpresso SDK startup
-# code / linker script and MCUX_SDK_PATH set (see CMakeLists.txt).
+# Toolchain for cross-compiling spsec_core (library only) to the LPC55S16 (Cortex-M33, no FPU).
+# A firmware image additionally needs the MCUXpresso SDK startup code, linker script and MCUX_SDK_PATH.
 
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)

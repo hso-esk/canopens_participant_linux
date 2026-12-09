@@ -9,7 +9,18 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec handshake computational. *)
+(* Computational model of the SPsec session key establishment
+   (spsec_participant/session_handshake.c), for CryptoVerif.
+
+   Assumptions:
+   - HKDF(psk, rndA || rndB) is a PRF keyed by the PSK (dual-PRF
+     assumption on HMAC, as in TLS 1.3 PSK analyses).
+   - The tag-only AEAD of the Finished messages (e.g. GMAC, 64-bit tag) is
+     a deterministic SUF-CMA MAC over (counter nonce, AD). The counter nonces
+     of ClientFinished and ServerFinished differ, and are folded into the
+     distinct AD constructors below.
+   One PSK (one participant, one key type); other key types use
+   independent keys. The Zero Key is excluded. *)
 
 param NC, NS.
 

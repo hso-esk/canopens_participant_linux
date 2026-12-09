@@ -1,0 +1,87 @@
+(*
+ * Copyright (c) 2026
+ *
+ * Hochschule Offenburg, University of Applied Sciences
+ * Institute for reliable Embedded Systems
+ * and Communications Electronic (ivESK)
+ *
+ * This file is licensed as described in the "LICENSE" file
+ * included within the root folder of this work.
+ *)
+
+(* Computational model of the group data plane of the journal paper
+   (v2.2 design, Sections V-D and VI-D), for CryptoVerif.
+
+   - One Seed Key. Each key epoch e has its own Communication Key
+     kdf(seed, e), with kdf a PRF (HKDF-SHA-256 under the usual PRF
+     assumption; the public csalt is folded into the epoch input).
+   - Data frames use a nonce-based AEAD with the truncated 64-bit tag,
+     assumed IND-CPA and INT-CTXT. The tag length enters only through
+     Pencctxt; see README for the per-algorithm instantiation.
+   - The nonce is chosen by the adversary (it controls timing and
+     identifiers), and an honest sender refuses to reuse a nonce under
+     the same epoch key. This is the sender obligation of the paper
+     (Section V-D) that nonce_uniqueness_proof.c reduces to
+     "no timer value reused per channel".
+   - Receivers accept any frame that verifies, including replays: the
+     acceptance window is not modeled, so authenticity is the
+     non-injective correspondence Accepted ==> Sent.
+   - Payload secrecy: left-or-right choice of equal-length payloads.
+   Group members are honest; the adversary is external (T7/T8 are the
+   documented group-level limits and are not in scope). *)
+
+param NE, NS, NR.
+
+type seedkey [large, fixed].
+type epoch [fixed].
+type key [large, fixed].
+type nonce [fixed].
+type add_data.
+type cleartext.
+type ciphertext.
+
+proba Pprf.
+proba Penc.
+proba Pencctxt.
+
+expand PRF(seedkey, epoch, key, kdf, Pprf).
+expand AEAD_nonce(key, cleartext, ciphertext, add_data, nonce, enc, dec,
+                  injbot, Z, Penc, Pencctxt).
+
+event Sent(epoch, nonce, add_data, cleartext).
+event Accepted(epoch, nonce, add_data, cleartext).
+
+query e: epoch, n: nonce, d: add_data, m: cleartext;
+  event(Accepted(e, n, d, m)) ==> event(Sent(e, n, d, m)).
+query secret b [cv_bit].
+
+let Epoch(seed: seedkey, b0: bool) =
+  foreach ie <= NE do
+  OKey(e: epoch) :=
+  find ue <= NE suchthat defined(e[ue], ke[ue]) && ue <> ie && e[ue] = e
+    then yield
+  else
+  ke: key <- kdf(seed, e);
+  return();
+  ((foreach is <= NS do
+    OSend(n: nonce, d: add_data, m0: cleartext, m1: cleartext) :=
+    if Z(m0) = Z(m1) then
+    find us <= NS suchthat defined(n[us], c[us]) && n[us] = n then yield
+    else
+    m: cleartext <- if_fun(b0, m1, m0);
+    event Sent(e, n, d, m);
+    c: ciphertext <- enc(m, d, ke, n);
+    return(c))
+  |
+   (foreach ir <= NR do
+    ORecv(n': nonce, d': add_data, c': ciphertext) :=
+    let injbot(m': cleartext) = dec(c', d', ke, n') in
+    event Accepted(e, n', d', m');
+    return())).
+
+process
+  Ostart() :=
+  seed <-R seedkey;
+  b <-R bool;
+  return();
+  run Epoch(seed, b)

@@ -13,6 +13,8 @@
 Usage: tests/run_under_valgrind.sh [--keep] [--duration SECONDS]"""
 import argparse
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -25,7 +27,7 @@ def main():
     p.add_argument("--build-dir", default=os.path.join(REPO_ROOT, "build"))
     p.add_argument("--duration", type=int, default=8)
     p.add_argument("--keep", action="store_true")
-    p.add_argument("--keys", default=os.path.join(REPO_ROOT, "tests", "example_keys_short_salt.txt"))
+    p.add_argument("--keys", default=os.path.join(REPO_ROOT, "tests", "example_keys.txt"))
     p.add_argument("--pid", type=int, default=120)
     args = p.parse_args()
 
@@ -34,17 +36,14 @@ def main():
         print(f"ERROR: {bin_} not built", file=sys.stderr)
         return 1
 
-    if not os.path.isfile("/usr/bin/valgrind") and not os.path.isfile("/usr/local/bin/valgrind"):
-        vg = None
-        for cand in ("/usr/bin/valgrind", "/usr/local/bin/valgrind", "/opt/homebrew/bin/valgrind"):
-            if os.path.isfile(cand):
-                vg = cand
-                break
-        if vg is None:
-            print("ERROR: valgrind not installed", file=sys.stderr)
-            return 1
-    else:
-        vg = "valgrind"
+    # valgrind on PATH (e.g. a conda environment), else the usual install places
+    vg = shutil.which("valgrind")
+    for cand in ("/usr/bin/valgrind", "/usr/local/bin/valgrind", "/opt/homebrew/bin/valgrind"):
+        if vg is None and os.path.isfile(cand):
+            vg = cand
+    if vg is None:
+        print("ERROR: valgrind not installed", file=sys.stderr)
+        return 1
 
     log_path = "/tmp/valgrind_participant.log"
     cmd = [
@@ -79,13 +78,25 @@ def main():
     for line in log_text.splitlines()[-30:]:
         print(line)
 
-    err_count = log_text.count("ERROR SUMMARY:")
-    if "definitely lost: 0 bytes" in log_text and "indirectly lost: 0 bytes" in log_text:
-        if "0 errors" in log_text.split("ERROR SUMMARY:")[-1].split("\n", 1)[0]:
-            print("[valgrind] PASS: no leaks, no errors")
-            return 0
-    print("[valgrind] Note: leaks or errors may be present - review the log",
-          file=sys.stderr)
+    failures = []
+    if proc.returncode == 42:
+        failures.append("valgrind reported errors (exit code 42)")
+    elif proc.returncode not in (0, -signal.SIGTERM):
+        failures.append(f"participant/valgrind exited with code {proc.returncode}")
+    if "ERROR SUMMARY:" not in log_text:
+        failures.append("no ERROR SUMMARY in the valgrind log (valgrind did not finish)")
+    else:
+        summary = log_text.split("ERROR SUMMARY:")[-1].split("\n", 1)[0]
+        if not summary.strip().startswith("0 errors"):
+            failures.append(f"valgrind errors:{summary}")
+    if "definitely lost: 0 bytes" not in log_text or "indirectly lost: 0 bytes" not in log_text:
+        failures.append("definite or indirect leaks (or no leak summary) in the log")
+
+    if failures:
+        for msg in failures:
+            print(f"[valgrind] FAIL: {msg}", file=sys.stderr)
+        return 1
+    print("[valgrind] PASS: no leaks, no errors")
     return 0
 
 

@@ -12,7 +12,8 @@
 theory sync_broadcast_fixed
 begin
 
-/* Tamarin model: SPsec sync broadcast fixed. */
+/* Tamarin model: SPsec Sync Time Broadcast with the forward-only check, including re-synchronization by
+   Parameter Authentication, which sets the watermark to the adopted time (session_timesync.c). */
 
 functions: hkdf/2, mac/2
 
@@ -22,18 +23,37 @@ rule Setup:
 rule Reveal_Seed:
   [ !Seed(seed) ] --[ RevealSeed() ]-> [ Out(seed) ]
 
+/* The Sync clock only moves forward: a time issued later is newer. */
 rule Sync_Broadcast:
   let ck = hkdf(seed, $E) in
   [ !Seed(seed), Fr(~tim) ]
-  --[ Broadcast($E, ~tim) ]->
+  --[ Issue($E, ~tim), Broadcast($E, ~tim) ]->
   [ Out(<'synctime', $E, ~tim, mac(ck, <'synctime', $E, ~tim>)>) ]
+
+/* Parameter Authentication: the response is bound to the participant's random (param_auth.spthy). */
+rule Recv_Resync_Request:
+  [ Fr(~rnd) ] --> [ ResyncWait(~rnd), Out(<'authreq', ~rnd>) ]
+
+rule Sync_Resync_Response:
+  let ck = hkdf(seed, $E) in
+  [ !Seed(seed), In(<'authreq', rnd>), Fr(~tim) ]
+  --[ Issue($E, ~tim) ]->
+  [ Out(<'authtime', $E, rnd, ~tim, mac(ck, <'authtime', $E, rnd, ~tim>)>) ]
+
+rule Recv_Resync:
+  let ck       = hkdf(seed, E)
+      expected = mac(ck, <'authtime', E, rnd, tim>)
+  in
+  [ !Seed(seed), ResyncWait(rnd), In(<'authtime', E, rnd, tim, tag>) ]
+  --[ Eq(tag, expected), Resync(E, tim), Apply(E, tim) ]->
+  [ ]
 
 rule Recv_Adopt:
   let ck       = hkdf(seed, E)
       expected = mac(ck, <'synctime', E, tim>)
   in
   [ !Seed(seed), In(<'synctime', E, tim, tag>) ]
-  --[ Eq(tag, expected), Adopt(E, tim) ]->
+  --[ Eq(tag, expected), Adopt(E, tim), Apply(E, tim) ]->
   [ ]
 
 restriction OnlyOnce:
@@ -41,17 +61,16 @@ restriction OnlyOnce:
 restriction Eq:
   "All x y #i. Eq(x, y) @i ==> x = y"
 
-/* The fix, as enforced by the receiver: if t1 is applied before t2, then t2
-   was not broadcast before t1 - i.e. applied values never go backwards. */
+/* The receiver check: a broadcast is adopted only if it is newer than the last applied time, whether that came
+   from a broadcast or from a re-synchronization. */
 restriction ForwardOnly:
-  "All E t1 t2 #i #j. Adopt(E, t1) @i & Adopt(E, t2) @j & #i < #j
-     ==> not (Ex #b1 #b2. Broadcast(E, t2) @b1 & Broadcast(E, t1) @b2
-              & #b1 < #b2)"
+  "All E t1 t2 #i #j. Apply(E, t1) @i & Adopt(E, t2) @j & #i < #j
+     ==> not (t1 = t2) &
+         not (Ex #b1 #b2. Issue(E, t2) @b1 & Issue(E, t1) @b2 & #b1 < #b2)"
 
 /* === Lemmas === */
 
-/* The fix does not block legitimate operation: successive broadcasts are
-   still adopted in order. Expected: verified. */
+/* Legitimate operation still works: broadcasts are adopted in order. Expected: verified. */
 lemma executable:
   exists-trace
   "Ex E t1 t2 #b1 #b2 #a1 #a2.
@@ -60,19 +79,35 @@ lemma executable:
      #b1 < #b2 & #a1 < #a2 & not (t1 = t2) &
      not (Ex #r. RevealSeed() @r)"
 
-/* Authenticity is unchanged. Expected: verified. */
+/* A broadcast issued after a re-synchronization is adopted. Expected: verified. */
+lemma executable_after_resync:
+  exists-trace
+  "Ex E t0 t1 #r #a.
+     Resync(E, t0) @r & Adopt(E, t1) @a & #r < #a &
+     not (Ex #x. RevealSeed() @x)"
+
+/* Authenticity of broadcasts and re-synchronization. Expected: verified. */
 lemma broadcast_authentic:
   "All E tim #i.
      Adopt(E, tim) @i & not (Ex #r. RevealSeed() @r)
      ==> Ex #j. Broadcast(E, tim) @j & #j < #i"
 
-/* Freshness fix: an older broadcast cannot be adopted after a newer one (no rollback).
-   Expected: verified. */
+lemma resync_authentic:
+  "All E tim #i.
+     Resync(E, tim) @i & not (Ex #r. RevealSeed() @r)
+     ==> Ex #j. Issue(E, tim) @j & #j < #i"
+
+/* No rollback: a broadcast issued before a time the receiver already applied (by broadcast or re-synchronization)
+   is not adopted later. Expected: verified. */
 lemma replay_rollback_prevented:
   "All E tim1 tim2 #b1 #b2 #a2 #a1.
-     Broadcast(E, tim1) @b1 & Broadcast(E, tim2) @b2 &
-     Adopt(E, tim2) @a2 & Adopt(E, tim1) @a1 &
-     #b1 < #b2 & #b2 < #a2 &
-     not (tim1 = tim2) & not (Ex #r. RevealSeed() @r)
+     Broadcast(E, tim1) @b1 & Issue(E, tim2) @b2 &
+     Apply(E, tim2) @a2 & Adopt(E, tim1) @a1 &
+     #b1 < #b2 & not (Ex #r. RevealSeed() @r)
      ==> not (#a2 < #a1)"
+
+/* A broadcast is adopted at most once. Expected: verified. */
+lemma no_double_adoption:
+  "All E tim #a1 #a2.
+     Adopt(E, tim) @a1 & Adopt(E, tim) @a2 ==> #a1 = #a2"
 end

@@ -1,0 +1,84 @@
+{
+  "_comment": "Recorded by the live capture of the e2e scenario (wireshark_live_capture.sh)",
+  "captures": [
+    {
+      "file": "e2e_secure_bus.pcap",
+      "prefs": {
+        "spsec.auth_only": "FALSE",
+        "spsec.heur_loose": "TRUE",
+        "spsec.dp_ranges_std": "0x000-0x7FF",
+        "spsec.dp_ranges_ext": ""
+      },
+      "min_counts": {
+        "Client Hello Request": 1,
+        "Server Hello Response": 1,
+        "Client Finished Request": 1,
+        "Server Finished Response": 1,
+        "Client Read Initiate Request": 1,
+        "Server Read Initiate Response": 1,
+        "Client Read Segment Request": 1,
+        "Server Read Segment Response": 1,
+        "Client Write Initiate Request": 1,
+        "Server Write Initiate Response": 1,
+        "Client Write Segment Request": 1,
+        "Server Write Segment Response": 1,
+        "Client Terminate Request": 1,
+        "Server Terminate Response": 1,
+        "Client Parameter Authentication Request": 1,
+        "Server Parameter Authentication Response": 1,
+        "Sync Time Broadcast": 1,
+        "Secure Heartbeat Broadcast": 1,
+        "AppData": 1
+      },
+      "max_counts": {
+        "Reserved/unknown control plane message": 0,
+        "(not SPsec)": 0
+      }
+    },
+    {
+      "file": "e2e_insecure_p120.pcap",
+      "prefs": {
+        "spsec.auth_only": "FALSE",
+        "spsec.heur_loose": "TRUE",
+        "spsec.dp_ranges_std": "",
+        "spsec.dp_ranges_ext": ""
+      },
+      "min_counts": {
+        "Internal SPsec Event": 1
+      },
+      "max_counts": {
+        "Reserved/unknown control plane message": 0
+      }
+    },
+    {
+      "file": "e2e_insecure_p121.pcap",
+      "prefs": {
+        "spsec.auth_only": "FALSE",
+        "spsec.heur_loose": "TRUE",
+        "spsec.dp_ranges_std": "",
+        "spsec.dp_ranges_ext": ""
+      },
+      "min_counts": {
+        "Internal SPsec Event": 1
+      },
+      "max_counts": {
+        "Reserved/unknown control plane message": 0
+      }
+    },
+    {
+      "file": "e2e_insecure_p122.pcap",
+      "prefs": {
+        "spsec.auth_only": "FALSE",
+        "spsec.heur_loose": "TRUE",
+        "spsec.dp_ranges_std": "",
+        "spsec.dp_ranges_ext": ""
+      },
+      "min_counts": {
+        "Internal SPsec Event": 1
+      },
+      "max_counts": {
+        "Reserved/unknown control plane message": 0
+      }
+    }
+  ]
+}

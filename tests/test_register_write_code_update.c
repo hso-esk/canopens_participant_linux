@@ -9,10 +9,8 @@
  * included within this root folder of this work.
  */
 
-/**
- * @file test_register_write_code_update.c
- * @brief Unit tests for multi-segment code update file writes (register 0x92).
- */
+/** @file test_register_write_code_update.c
+ * @brief Unit tests for multi-segment code update file writes (register 0x92). */
 
 // POSIX feature test for setenv()/unsetenv(); must come before any include.
 #ifndef _POSIX_C_SOURCE
@@ -65,9 +63,7 @@ static void destroy_test_participant(Participant *p_ptr) {
   timer_destroy(&p_ptr->timer);
 }
 
-/**
- * @brief Build an SPsecClientWriteSegmentRequest of any size (1..32).
- */
+/** Builds an SPsecClientWriteSegmentRequest of 1..32 bytes. */
 static SPsecClientWriteSegmentRequest *make_segment(uint8_t pid,
                                                     uint32_t cnt,
                                                     const uint8_t *data_ptr,
@@ -94,9 +90,7 @@ static void build_image(uint8_t *image_ptr, size_t len) {
   }
 }
 
-/**
- * @brief Read the 92h storage file back and compare to expected.
- */
+/** Reads the 92h storage file back and compares it to the expected data. */
 static int storage_matches(const uint8_t *expected_ptr, size_t expected_len) {
   uint8_t *got_ptr = NULL;
   size_t got_len = 0;
@@ -114,7 +108,7 @@ static int storage_matches(const uint8_t *expected_ptr, size_t expected_len) {
   return ok;
 }
 
-/* Case 1: 128 x 32-byte segments commit exactly once (4096 bytes) */
+/* Case 1: 128 x 32-byte segments commit exactly once, full 4096 bytes */
 static void test_full_4096_accumulation(void) {
   printf("Case 1: 128 x 32-byte segments commit full 4096 bytes...\n");
   Participant p;
@@ -178,9 +172,7 @@ static void test_full_4096_accumulation(void) {
   destroy_test_participant(&p);
 }
 
-/*
- * Case 2: Inactive accumulator rejects incoming segments.
- */
+/* Case 2: Inactive accumulator rejects incoming segments. */
 static void test_segment_without_active_accum_is_rejected(void) {
   printf("Case 2: segment without an active accumulator is rejected...\n");
   Participant p;
@@ -209,9 +201,7 @@ static void test_segment_without_active_accum_is_rejected(void) {
   destroy_test_participant(&p);
 }
 
-/*
- * Case 3: Missing public authentication key rejects commit.
- */
+/* Case 3: Missing public authentication key rejects commit. */
 static void test_fail_closed_without_public_auth_key(void) {
   printf("Case 3: missing public auth key closes the 92h write...\n");
   // Ensure no env var is set.
@@ -266,7 +256,7 @@ static void test_fail_closed_without_public_auth_key(void) {
   destroy_test_participant(&p);
 }
 
-/* Case 4: re-initiating 92h discards stale buffer */
+/* Case 4: re-initiating 92h on a participant discards a stale buffer */
 static void test_reinitiate_resets_accum(void) {
   printf("Case 4: re-initiating 92h discards any prior accumulation...\n");
   Participant p;

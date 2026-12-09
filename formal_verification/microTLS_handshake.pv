@@ -9,7 +9,16 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec microTLS handshake. *)
+(* SPsec session key establishment (ClientHello / ServerHello /
+   ClientFinished / ServerFinished), as implemented in
+   spsec_participant/session_handshake.c. Client = Configurator,
+   server = Participant with ID p.
+
+   Finished messages are tag-only AEAD: modeled as mac(k, (nonce, AD)).
+   Nonce = session counter, +1 per message, so ClientFinished and
+   ServerFinished use distinct nonces n1 / n2. AD layout follows
+   prepare_client_finished_assoc_data / prepare_server_finished_assoc_data;
+   cf / sf stand for the distinct CAN IDs of the two Finished messages. *)
 
 free c: channel.
 

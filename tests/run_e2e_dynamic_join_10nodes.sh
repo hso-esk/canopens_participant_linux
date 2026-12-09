@@ -11,17 +11,17 @@
 # included within the root folder of this work.
 #
 
-# 10-node dynamic join test: onboards 11th node under active traffic.
+# 10 nodes in steady traffic, an 11th joins dynamically; existing sessions must lose no packets.
 # Usage: tests/run_e2e_dynamic_join_10nodes.sh [--keep] [--duration SECONDS]
 
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_CLI="$REPO_ROOT/canopens_configurator_python/spsec_cli.py"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+CONFIGURATOR_CLI="$CONFIGURATOR_DIR/spsec_cli.py"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 DURATION=60
 NODES=10
 BASE_ID=110
@@ -108,10 +108,10 @@ PIDS[$NEW_PID]=$!
 sleep 1
 
 log "Dynamic join for new node $NEW_PID"
-PYTHONPATH="$REPO_ROOT/canopens_configurator_python/src" python3 \
+PYTHONPATH="$CONFIGURATOR_SRC" python3 \
   -c "
 import sys
-sys.path.insert(0, '$REPO_ROOT/canopens_configurator_python/src')
+sys.path.insert(0, '$CONFIGURATOR_SRC')
 from spsec_configurator.core.configurator import (
     configurator_init, configurator_destroy,
     configurator_establish_keys_sequential,

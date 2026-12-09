@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_timesync_auth.c
- * @brief Tests one-time key derivation and authentication for time synchronization.
- */
+/** @file test_timesync_auth.c
+ * @brief Tests one-time key derivation and authentication for time synchronization. */
 
 #include "crypto.h"
 #include "crypto_kdf.h"
@@ -73,11 +71,12 @@ static void compute_expected_mtls_tag(Participant *p_ptr,
                                       const uint8_t *csalt_ptr,
                                       uint8_t pid,
                                       uint8_t *out_tag_ptr) {
-  /* One-time key = HKDF(IKM=SeedKey, Salt=rnd[12]||tim[8]||csalt[4], Info=NULL) per SPsec302 §6.5.2 */
-  uint8_t salt[24];
-  memcpy(salt, random_bytes_ptr, 12);
-  memcpy(salt + 12, timestamp_ptr, 8);
-  memcpy(salt + 20, csalt_ptr, 4);
+  /* SPsec302 v1.44 §6.5.2: key = HKDF(Seed Key, rnd[16] || tim[8] || csalt[8]),
+   * AAD = request data || response data w/o tag || response CAN ID. */
+  uint8_t salt[RANDOM_SIZE + TIMESTAMP_SIZE + CSALT_LEN];
+  memcpy(salt, random_bytes_ptr, RANDOM_SIZE);
+  memcpy(salt + RANDOM_SIZE, timestamp_ptr, TIMESTAMP_SIZE);
+  memcpy(salt + RANDOM_SIZE + TIMESTAMP_SIZE, csalt_ptr, CSALT_LEN);
 
   uint8_t one_time_key[KEY_LEN];
   crypto_hkdf_sha256(p_ptr->comm_keys.spsec_keys[3]->key, KEY_LEN,
@@ -85,17 +84,13 @@ static void compute_expected_mtls_tag(Participant *p_ptr,
                      NULL, 0,
                      one_time_key, KEY_LEN);
 
-  /* Associated data: random || timestamp || csalt || can_id */
-  uint8_t assoc_data[RANDOM_SIZE + TIMESTAMP_SIZE + 4 + 4];
-  memcpy(assoc_data, random_bytes_ptr, RANDOM_SIZE);
-  memcpy(assoc_data + RANDOM_SIZE, timestamp_ptr, TIMESTAMP_SIZE);
-  memcpy(assoc_data + RANDOM_SIZE + TIMESTAMP_SIZE, csalt_ptr, 4);
-
-  uint32_t can_id = (0x00230000 | (CPMT_AUTH_TIME << 8) | (pid | 0x80));
-  assoc_data[RANDOM_SIZE + TIMESTAMP_SIZE + 4 + 0] = (uint8_t)(can_id & 0xFF);
-  assoc_data[RANDOM_SIZE + TIMESTAMP_SIZE + 4 + 1] = (uint8_t)((can_id >> 8) & 0xFF);
-  assoc_data[RANDOM_SIZE + TIMESTAMP_SIZE + 4 + 2] = (uint8_t)((can_id >> 16) & 0xFF);
-  assoc_data[RANDOM_SIZE + TIMESTAMP_SIZE + 4 + 3] = (uint8_t)((can_id >> 24) & 0xFF);
+  uint8_t assoc_data[sizeof(salt) + 4];
+  memcpy(assoc_data, salt, sizeof(salt));
+  uint32_t can_id = (0x06230000 | (CPMT_AUTH_TIME << 8) | (pid | 0x80));
+  assoc_data[sizeof(salt) + 0] = (uint8_t)(can_id & 0xFF);
+  assoc_data[sizeof(salt) + 1] = (uint8_t)((can_id >> 8) & 0xFF);
+  assoc_data[sizeof(salt) + 2] = (uint8_t)((can_id >> 16) & 0xFF);
+  assoc_data[sizeof(salt) + 3] = (uint8_t)((can_id >> 24) & 0xFF);
 
   uint8_t nonce[REQUIRED_NONCE_LEN];
   memset(nonce, 0, sizeof(nonce));
@@ -115,7 +110,7 @@ static void test_client_timesync_auth_success(void) {
   memset(client_random, 0x55, sizeof(client_random));
 
   uint8_t srv_ts[TIMESTAMP_SIZE] = {0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00};
-  uint8_t srv_csalt[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+  uint8_t srv_csalt[CSALT_LEN] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02};
 
   uint8_t valid_tag[AUTH_TAG_SIZE];
   compute_expected_mtls_tag(&client, client_random, srv_ts, srv_csalt,
@@ -129,7 +124,7 @@ static void test_client_timesync_auth_success(void) {
   signed char ret = participant_process_mtls_auth_time(&client, resp_ptr, client_random);
   CHECK(ret == 0, "participant_process_mtls_auth_time returns 0 on authentic response");
   CHECK(client.timesync.last_successful > 0, "timesync last_successful updated");
-  CHECK(memcmp(client.comm_keys.csalt, srv_csalt, 4) == 0, "csalt saved in communication keys");
+  CHECK(memcmp(client.comm_keys.csalt, srv_csalt, CSALT_LEN) == 0, "csalt saved in communication keys");
 
   timesyncresponse_free(resp_ptr);
   teardown_participant(&client);
@@ -144,7 +139,7 @@ static void test_client_timesync_auth_bad_tag(void) {
   memset(client_random, 0x55, sizeof(client_random));
 
   uint8_t srv_ts[TIMESTAMP_SIZE] = {0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00};
-  uint8_t srv_csalt[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+  uint8_t srv_csalt[CSALT_LEN] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02};
 
   uint8_t corrupt_tag[AUTH_TAG_SIZE] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x00, 0x00, 0x00};
 
@@ -162,7 +157,8 @@ static void test_client_timesync_auth_bad_tag(void) {
   teardown_participant(&client);
 }
 
-/* Verify authentic response for previous request is rejected for new request. */
+/* Model conformance (formal_verification/param_auth.spthy): a response for an earlier request is
+ * rejected for a new one. */
 static void test_client_timesync_stale_response_rejected(void) {
   printf("Testing client timesync rejects response bound to another random...\n");
   Participant client;
@@ -175,7 +171,7 @@ static void test_client_timesync_stale_response_rejected(void) {
   new_random[RANDOM_SIZE - 1] ^= 0x01;
 
   uint8_t srv_ts[TIMESTAMP_SIZE] = {0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00};
-  uint8_t srv_csalt[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+  uint8_t srv_csalt[CSALT_LEN] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02};
   uint8_t old_tag[AUTH_TAG_SIZE];
   compute_expected_mtls_tag(&client, old_random, srv_ts, srv_csalt,
                             client.participant_id, old_tag);
@@ -198,7 +194,7 @@ static void test_client_timesync_wrong_pid(void) {
 
   uint8_t client_random[RANDOM_SIZE] = {0};
   uint8_t srv_ts[TIMESTAMP_SIZE] = {0};
-  uint8_t srv_csalt[4] = {0};
+  uint8_t srv_csalt[CSALT_LEN] = {0};
   uint8_t dummy_tag[AUTH_TAG_SIZE] = {0};
 
   SPsecTimeSyncResponse *resp_ptr =
@@ -229,8 +225,35 @@ static void test_tsa_csalt_guards(void) {
   timesyncrequest_free(req_ptr);
 }
 
+// After a re-sync the watermark is the adopted time, so a replayed older broadcast cannot set the clock back.
+static void test_client_timesync_sets_broadcast_watermark(void) {
+  printf("Testing that Parameter Authentication sets the broadcast watermark...\n");
+  Participant client;
+  init_client_participant(&client);
+  client.timesync.broadcast_high_watermark = 0x7FFFFFFFULL; // left from the previous epoch
+
+  uint8_t client_random[RANDOM_SIZE];
+  memset(client_random, 0x66, sizeof(client_random));
+  uint8_t srv_ts[TIMESTAMP_SIZE] = {0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00};
+  uint8_t srv_csalt[CSALT_LEN] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01, 0x02};
+  uint8_t valid_tag[AUTH_TAG_SIZE];
+  compute_expected_mtls_tag(&client, client_random, srv_ts, srv_csalt,
+                            client.participant_id, valid_tag);
+  SPsecTimeSyncResponse *resp_ptr =
+      timesyncresponse_new(srv_ts, srv_csalt, valid_tag, AUTH_TAG_SIZE,
+                           client.participant_id);
+  CHECK(participant_process_mtls_auth_time(&client, resp_ptr, client_random) == 0,
+        "authentic response accepted");
+  CHECK(client.timesync.broadcast_high_watermark == 0x40302010ULL,
+        "watermark is the adopted timestamp, not 0");
+
+  timesyncresponse_free(resp_ptr);
+  teardown_participant(&client);
+}
+
 int main(void) {
   test_client_timesync_auth_success();
+  test_client_timesync_sets_broadcast_watermark();
   test_client_timesync_auth_bad_tag();
   test_client_timesync_stale_response_rejected();
   test_client_timesync_wrong_pid();

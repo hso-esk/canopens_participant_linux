@@ -215,14 +215,69 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# gregoriotex
+*.gaux
+*.glog
+*.gtex
+
+
+## Core latex/pdflatex auxiliary files:
+*.aux
+*.lof
+*.log
+*.lot
+*.fls
+*.out
+*.toc
+*.fmt
+*.fot
+*.cb
+*.cb2
+.*.lb
+
+## Build tool auxiliary files:
+*.fdb_latexmk
+*.synctex
+*.synctex(busy)
+*.synctex.gz
+*.synctex.gz(busy)
+*.pdfsync
+*.rubbercache
+rubber.cache
+
+.cache
+.codebase-memory/*
+compile_commands.json
+*.swp
+*~
+.vscode/
+.omc/
+**/.omc/
+architecture_report.html
+.aider*
+
+# Group configuration written by the configurator CLI when run from the repo
+# root, plus its history snapshots. Both carry group state and the snapshots
+# can carry group keys.
+groups_config.json
+*.json.history/
+
 build
+build-*
 build_*
 spsec_data
 spsec_data_*
 participants_data
 participants_data/*
-
+participants_data/*
 .cache
-
 groups_config.json
 *.json.history/
+
+# Test output directories
+test_*_data/
+
+# Local runs (participant storage with keys, logs)
+run/
+
+.venv/

@@ -12,7 +12,20 @@
 theory param_auth
 begin
 
-/* Tamarin model: SPsec param auth. */
+/*
+ * SPsec Parameter Authentication (initial time sync), as implemented in
+ * spsec_participant/session_timesync.c.
+ *
+ * Request  P -> Sync : rnd                          (unauthenticated)
+ * Response Sync -> P : tim, csalt, tag
+ *   one-time key otk = hkdf(seed, <rnd, tim, csalt>)   (SPsec302 v1.44 §6.5.2:
+ *                                    rnd[16] || tim[8] || csalt[8])
+ *   tag = mac(otk, <rnd, tim, csalt, canid(P)>)        (tag-only AEAD)
+ * The Participant consumes its pending rnd on success.
+ *
+ * Not modeled: time. An attacker delaying the response shifts the adopted
+ * timer; that needs a timed model.
+ */
 
 functions: hkdf/2, mac/2
 

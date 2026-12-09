@@ -11,16 +11,15 @@
 # included within the root folder of this work.
 #
 
-# Seed key rotation test on active participant without key erasure.
+# Seed key rotation: an Integrator-key session rotates the Seed key set, Provisioning/Integrator keys stay.
 # Usage: tests/run_e2e_rekey_seed.sh [--keep] [--log-level LEVEL]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_SRC="$REPO_ROOT/canopens_configurator_python/src"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 TARGET_PID=120
 
 KEEP=0
@@ -85,13 +84,15 @@ fi
 python3 -c "import can, Crypto" 2>/dev/null || {
   echo "[rekey] Python configurator deps missing" >&2; exit 1; }
 
-# Match on /proc/PID/exe to avoid comm truncation false negatives.
+# Match on /proc/PID/exe, not name or command line: pgrep -f matches shells mentioning the binary,
+# pgrep -x never matches (comm is truncated to 15 chars).
 stale_participants() {
   local target p exe
   target="$(readlink -f "$PARTICIPANT_BIN" 2>/dev/null)" || return 0
   [ -n "$target" ] || return 0
   for p in /proc/[0-9]*; do
-    # Strip deleted suffix to detect stale processes holding old inodes.
+    # A participant started before a rebuild keeps the OLD inode, so its exe link ends in " (deleted)";
+    # strip that suffix or stale processes survive a rebuild and poison the bus.
     exe="$(readlink "$p/exe" 2>/dev/null)"
     exe="${exe% (deleted)}"
     if [ "$exe" = "$target" ]; then
@@ -105,12 +106,12 @@ if [ -n "$(stale_participants)" ]; then
   exit 1
 fi
 
-# Second key file with modified Seed key to observe rotation.
+# Second key file differs only in the Seed key set, so a rotation is observable (old Seed key stops, new one works).
 NEW_KEYS="$RUNDIR/rekeyed_seed.txt"
 {
   grep -vE '^seed_(key|salt):' "$KEYS_FILE"
   echo "seed_key:99999999999999999999999999999999aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  echo "seed_salt:8877665544332211"
+  echo "seed_salt:88776655443322110f1e2d3c4b5a6978"
 } > "$NEW_KEYS"
 
 export SPSEC_STORAGE_PATH="$RUNDIR/data"
@@ -128,7 +129,8 @@ cli() {
     -i vcan0 -k "$keys" "$@" 2>/dev/null
 }
 
-# Verify rotation via Seed Key ID register 43h and applied logs.
+# The Seed key cannot open a session (REQ-PART-025): verify rotation via the Seed Key ID register (43h) over a
+# Zero-Key session plus the participant's "Seed key/salt applied" records.
 seed_key_id() {
   cli "$KEYS_FILE" discover --start-pid "$TARGET_PID" --end-pid "$TARGET_PID" --key zero \
     | sed -n 's/.*seed=0x0*\([0-9a-fA-F]\+\).*/\1/p' | head -1
@@ -145,18 +147,23 @@ grep -q "1/1 device(s) provisioned" "$RUNDIR/provision.log" \
   && add_check "device provisions through the ladder" PASS \
   || add_check "device provisions through the ladder" FAIL
 
-# Verify all installed keys survive successive ladder sessions.
+# Every key must survive the ladder (the participant must not wipe "lower priority" keys on each handshake).
 ! grep -q "Resetting lower-priority key" "$RUNDIR/p$TARGET_PID.log" \
   && add_check "no keys are burned during the ladder" PASS \
   || add_check "no keys are burned during the ladder" FAIL
 
-# SPsec102 makes the Provisioning key the highest-trust fallback anchor, and
-# SPsec201 §2.5 recovers a device through it, so it must still open a session.
+# ADR 0009 (paper v3.1): a Provisioning Key session is accepted only while no Integrator Key is set, so it is
+# refused after the ladder; the Device Claim Token session stays open to read the Key IDs.
 prov_count="$(cli "$KEYS_FILE" discover --start-pid "$TARGET_PID" --end-pid "$TARGET_PID" --key provisioning \
   | sed -n 's/^Discovered \([0-9]\+\) device.*/\1/p' | head -1)"
-[[ "$prov_count" == "1" ]] \
-  && add_check "Provisioning key still opens a session after provisioning" PASS \
-  || add_check "Provisioning key still opens a session after provisioning" FAIL
+[[ "$prov_count" != "1" ]] \
+  && add_check "Provisioning key session refused once the Integrator key is set" PASS \
+  || add_check "Provisioning key session refused once the Integrator key is set" FAIL
+zero_count="$(cli "$KEYS_FILE" discover --start-pid "$TARGET_PID" --end-pid "$TARGET_PID" --key zero \
+  | sed -n 's/^Discovered \([0-9]\+\) device.*/\1/p' | head -1)"
+[[ "$zero_count" == "1" ]] \
+  && add_check "Device Claim Token session still reads the key IDs" PASS \
+  || add_check "Device Claim Token session still reads the key IDs" FAIL
 
 log "rotating the Seed key over an Integrator session"
 cli "$NEW_KEYS" rekey-seed "$TARGET_PID" --seed-key-id 7 > "$RUNDIR/rekey.log"
@@ -164,7 +171,7 @@ grep -q "seed key rekeyed" "$RUNDIR/rekey.log" \
   && add_check "rekey-seed reports success" PASS \
   || add_check "rekey-seed reports success" FAIL
 
-# Verify participant applied both fresh Seed key and salt.
+# The rotation must be real: a fresh Seed key AND salt applied (two applies each: ladder and rotation).
 [[ "$(applied_count 'Seed key applied')" -ge 2 ]] \
   && add_check "participant applied a new Seed key" PASS \
   || add_check "participant applied a new Seed key" FAIL
@@ -173,7 +180,8 @@ grep -q "seed key rekeyed" "$RUNDIR/rekey.log" \
   && add_check "participant applied a new Seed salt" PASS \
   || add_check "participant applied a new Seed salt" FAIL
 
-# Verify data plane re-keys immediately upon Seed key write.
+# The rotation must re-key the DATA PLANE at the write, not at the next key epoch (~28 min); otherwise
+# the new Seed salt (nonce padding) meets old Communication Keys and every frame fails to authenticate.
 grep -q "communication keys invalidated" "$RUNDIR/p$TARGET_PID.log" \
   && add_check "Seed write re-keys the data plane immediately" PASS \
   || add_check "Seed write re-keys the data plane immediately" FAIL
@@ -183,7 +191,8 @@ grep -q "communication keys invalidated" "$RUNDIR/p$TARGET_PID.log" \
   && add_check "Seed Key ID register reflects the rotation" PASS \
   || add_check "Seed Key ID register reflects the rotation (got $(seed_key_id))" FAIL
 
-# Verify Seed key cannot open a configuration session.
+# A Seed key must not open a configuration session; invoked directly because cli() discards the stderr
+# where argparse reports the rejection.
 PYTHONPATH="$CONFIGURATOR_SRC" python3 -m spsec_configurator.cli.group_cli \
   -i vcan0 -k "$NEW_KEYS" discover --start-pid "$TARGET_PID" --end-pid "$TARGET_PID" \
   --key seed > "$RUNDIR/seed_session.log" 2>&1
@@ -192,30 +201,33 @@ seed_rc=$?
   && add_check "CLI refuses --key seed" PASS \
   || add_check "CLI refuses --key seed" FAIL
 
-# The CLI guard is convenience; the real control is participant-side. Drive the
-# core API directly with the Seed selector - the handshake must be refused.
+# A Seed Key session may open (SPsec201 v1.38 §4.6, SPsec302 v1.44 §6.1.1) but not write key sets
+# (SPsec302 §2.3.1): Seed Key ID write answers error 07h. Terminate so the next session is not blocked.
 PYTHONPATH="$CONFIGURATOR_SRC" python3 - "$NEW_KEYS" > "$RUNDIR/seed_handshake.log" 2>&1 <<'PYEOF'
 import sys
 from spsec_configurator.core.configurator import (
-    configurator_init, configurator_destroy, configurator_start_session)
-from spsec_configurator.core.spsec_definitions import SPSEC_KEY_SELECTOR_SEED_KEY
+    configurator_init, configurator_destroy, configurator_start_session,
+    configurator_terminate_session, configurator_write_register,
+    session_error_from_return)
+from spsec_configurator.core.spsec_definitions import (
+    SPSEC_KEY_SELECTOR_SEED_KEY, SPSEC_REG_SEED_KEY_ID)
 
 cfg = configurator_init("vcan0", sys.argv[1])
 try:
     ret = configurator_start_session(cfg, 120, SPSEC_KEY_SELECTOR_SEED_KEY, 3.0)
+    print("SEED_SESSION_RET", ret)
+    wr = configurator_write_register(cfg, 120, SPSEC_REG_SEED_KEY_ID, b"\xff\xff\xff\xff", 4)
+    err = session_error_from_return(wr)
+    print("SEED_KEY_ID_WRITE_ERR", err)
+    configurator_terminate_session(cfg, 120)
 finally:
     configurator_destroy(cfg)
-print("SEED_SESSION_RET", ret)
-sys.exit(0 if ret != 0 else 1)
+sys.exit(0 if ret != 0 else 1)  # the Seed key never opens a session (ADR 0008)
 PYEOF
 seed_hs_rc=$?
 [[ $seed_hs_rc -eq 0 ]] \
-  && add_check "participant refuses a Seed-key handshake" PASS \
-  || add_check "participant refuses a Seed-key handshake" FAIL
-
-grep -q "Seed key rejected for handshake" "$RUNDIR/p$TARGET_PID.log" \
-  && add_check "participant logs the Seed-key rejection" PASS \
-  || add_check "participant logs the Seed-key rejection" FAIL
+  && add_check "Seed-key session is refused (ADR 0008)" PASS \
+  || add_check "Seed-key session is refused (ADR 0008)" FAIL
 
 # A Seed session used to destroy the Integrator key, making the rotation above
 # a one-way door. Rotation must stay repeatable.

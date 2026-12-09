@@ -9,7 +9,8 @@
  * included within the root folder of this work.
  */
 
-/* Verifies decrypt attempts precede acceptance window checks in sync broadcast. */
+/** @file test_sync_broadcast_no_window.c
+ * @brief No acceptance-window check before the two-key decrypt of a Sync broadcast (restart recovery). */
 
 #include "../spsec_participant/session_loops_internal.h"
 #include "crypto.h"
@@ -35,8 +36,7 @@ static int g_failures = 0;
   } while (0)
 
 #define TEST_PID 7
-// SPsec Sync Time Broadcast CAN ID: 0x02210000 | (CPMT_SYNC << 8)
-#define SYNC_BROADCAST_ADDR (0x02210000u | ((uint32_t)CPMT_SYNC << 8))
+#define SYNC_BROADCAST_ADDR SPSEC_SYNC_BROADCAST_ID
 
 static void init_test_participant(Participant *p_ptr) {
   memset(p_ptr, 0, sizeof(*p_ptr));
@@ -56,7 +56,7 @@ static void init_test_participant(Participant *p_ptr) {
   p_ptr->comm_keys.spsec_salt[3] = (SPsecSalt *)malloc(sizeof(SPsecSalt));
   spsecsalt_init(p_ptr->comm_keys.spsec_salt[3], salt);
 
-  uint8_t csalt[4] = {0x11, 0x22, 0x33, 0x44};
+  uint8_t csalt[CSALT_LEN] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
   communication_keys_set_csalt(&p_ptr->comm_keys, csalt);
 }
 
@@ -83,13 +83,15 @@ int main(void) {
   CHECK(timer_set_timestamp(&p.timer, local_ts_le) == 0,
         "receiver local clock established");
 
-  // Derive keys for local_ts to ensure first-attempt decryption.
+  // Derive keys for local_ts and pick the key the handler tries first, so decryption succeeds on
+  // the first attempt.
   CHECK(communication_keys_update(&p.comm_keys, local_ts_le) == 0,
         "communication keys derived for local_ts's epoch");
   uint8_t *first_key_ptr = p.comm_keys.use_odd_key ? p.comm_keys.odd_key
                                                    : p.comm_keys.even_key;
 
-  // Encrypt with sender timestamp equal to local to isolate skew testing.
+  // Sender timestamp equals local_ts so the 12-bit trailer reconstructs exactly and only content
+  // skew is under test.
   uint8_t nonce[REQUIRED_NONCE_LEN] = {0};
   memcpy(nonce, local_ts_le, 8);
   nonce[8] = (uint8_t)(SYNC_BROADCAST_ADDR & 0xFF);
@@ -103,7 +105,8 @@ int main(void) {
   aad[3] = (uint8_t)((SYNC_BROADCAST_ADDR >> 24) & 0xFF);
   aad[4] = TIMESTAMP_SIZE + 2; // unpadded broadcast body length (10)
 
-  // Plaintext timestamp forward of local clock to verify window handling.
+  // Content timestamp 10^9 ticks ahead, far beyond any acceptance window; passed to
+  // timer_set_timestamp() on success.
   const uint64_t far_future_ts = local_ts + 1000000000ULL;
   uint8_t plaintext[TIMESTAMP_SIZE + 2];
   u64_to_bytes_le(far_future_ts, plaintext);

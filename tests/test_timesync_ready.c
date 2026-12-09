@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_timesync_ready.c
- * @brief Regression tests for participant_check_timesync_ready().
- */
+/** @file test_timesync_ready.c
+ * @brief Regression tests for participant_check_timesync_ready(). */
 
 #include "spsec_common.h"
 #include "participant.h"

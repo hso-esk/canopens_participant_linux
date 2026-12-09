@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_auth_only.c
- * @brief Authentication-only AEAD contract tests for every supported backend.
- */
+/** @file test_auth_only.c
+ * @brief Authentication-only AEAD contract tests for every supported backend. */
 
 #include "crypto.h"
 #include "keys.h"

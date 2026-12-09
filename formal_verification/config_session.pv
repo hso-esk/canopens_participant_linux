@@ -9,7 +9,18 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec config session. *)
+(* SPsec configuration-session commands after the handshake:
+   Register read and SessionTerminate under the session key.
+   ProVerif counterpart of config_session.spthy (Tamarin), for unbounded sessions.
+   Sources: configuration_loop.c, register_read_init.c, register_read_segment.c,
+   session_handshake.c (participant_process_session_terminate).
+
+   The session key k is a fresh secret shared by client (Configurator) and
+   server (Participant); this abstracts the handshake proven in microTLS_handshake.pv.
+   Each command carries a counter nonce (session.cnt, +1 per message).
+   Register reads of write-only key material return only the key ID, never the
+   underlying key value: keyval is stored at the server and never transmitted on
+   the read path. *)
 
 free c: channel.
 

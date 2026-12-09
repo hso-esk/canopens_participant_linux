@@ -9,11 +9,29 @@
  * included within the root folder of this work.
  */
 
-/* CBMC harness for 92h code update accumulator buffer guard. */
+/*
+ * CBMC proof of the D2h (Code Update File) accumulator guard.
+ *
+ * This is a *logic model*: it mirrors, line for line, the guard and copy in
+ * register_apply_write_segment()'s SPSEC_REG_CODE_UPDATE_FILE branch
+ * (spsec_participant/register_write_segment.c). It is self-contained on
+ * purpose - pulling the real Participant struct (crypto_handler, wolfssl
+ * types, buf[4096]) into the SAT formula makes CBMC exhaust memory on this
+ * host, and the property here is pure bounded-integer arithmetic that does
+ * not depend on any of that. Keep this in sync with the source if the guard
+ * changes; test_register_write_status.c pins the length validation that
+ * establishes `expected <= MAX` upstream.
+ *
+ * Property: for any attacker-chosen segment length and any reachable
+ * accumulator state, the copy stays inside buf[] and len never exceeds MAX.
+ */
 #include <stdint.h>
 #include <string.h>
 
-/* Buffer bound arithmetic check harness. */
+/* The real buffer is SPSEC_REG_CODE_UPDATE_FILE_MAX_LEN = 4096. The guard is
+ * pure bounded-integer arithmetic (data_len > expected - len), identical at
+ * any size, so we model a small buffer to keep the symbolic memcpy's SAT
+ * instance tractable; the safety argument does not depend on the value. */
 #define MAX 64u
 
 typedef struct {
@@ -26,7 +44,7 @@ typedef struct {
 uint32_t nondet_u32(void);
 uint8_t nondet_u8(void);
 
-/* Verbatim guard from register_apply_write_segment(), 92h case. */
+/* Verbatim guard from register_apply_write_segment(), D2h case. */
 static int apply_code_update_segment(Accum *a, const uint8_t *data, uint8_t data_len) {
   if (!a->active)
     return -1;

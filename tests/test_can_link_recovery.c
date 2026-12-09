@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_can_link_recovery.c
- * @brief Unit tests for CAN channel link-bounce recovery.
- */
+/** @file test_can_link_recovery.c
+ * @brief Unit tests for CAN channel link-bounce recovery. */
 
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -38,7 +36,8 @@
 #define SIOCGIFINDEX 0x8933
 #endif
 
-/* Local socket declarations to avoid pulling in Linux CAN headers. */
+/* Local declarations of the platform layer, so the test does not pull in all of can_interface.c and
+ * <linux/can.h>. */
 struct ifreq_local {
     char ifr_name[IF_NAMESIZE];
 };

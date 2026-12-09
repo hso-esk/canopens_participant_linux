@@ -9,7 +9,8 @@
  * included within the root folder of this work.
  */
 
-// Regression tests for key and salt lifecycle management.
+// Tests for key lifecycle (new/free/invalidate, communication_keys_init/destroy), incl. zeroization on free.
+
 #include "keys.h"
 #include "spsec_common.h"
 

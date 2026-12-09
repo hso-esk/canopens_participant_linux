@@ -9,8 +9,7 @@
  * included within the root folder of this work.
  */
 
-// Regression tests for session-counter nonce construction + a cross-backend
-// Regression tests for session-counter nonce construction.
+// Tests for session-counter nonce construction and a cross-backend AEAD KAT: SALT_LEN layout, counter-wrap reuse.
 
 #include "crypto.h"
 #include "keys.h"
@@ -112,7 +111,7 @@ static void test_nonce_wrap_guard(void) {
   spsecsalt_free(salt_ptr);
 }
 
-// Cross-backend known-answer test for ciphertext and tag generation.
+// Cross-backend KAT: fixed key/nonce/plaintext/AAD give identical ciphertext+tag on wolfSSL and mbedTLS.
 static void test_cross_backend_kat(CryptoHandler *h_ptr) {
   printf("  cross-backend AEAD known-answer test\n");
 

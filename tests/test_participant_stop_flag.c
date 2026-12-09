@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_participant_stop_flag.c
- * @brief Unit tests for participant_request_stop()/participant_shutdown_requested().
- */
+/** @file test_participant_stop_flag.c
+ * @brief Unit tests for participant_request_stop()/participant_shutdown_requested(). */
 
 #include "spsec_common.h"
 #include "participant.h"

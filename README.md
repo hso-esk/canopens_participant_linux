@@ -1,8 +1,6 @@
 # SPSEC Project
 
-This repository is an implementation of the [SPsec specification](https://cancrypt.net/spsec/) over CAN FD. 
-It provides a secure channel over an untrusted CAN network, guaranteeing confidentiality, integrity, and authenticity.
-Additional specifications are available at the [CANcrypt resources index](https://cancrypt.net/resources/index.html).
+This project implements the Security Protocol for Securing Electronic Communications (SPsec) over CAN FD. It provides a secure channel over an untrusted CAN network, guaranteeing confidentiality, integrity, and authenticity for CAN FD frames via a proxy architecture.
 
 ## SPsec Overview
 SPsec is designed as a **Small-Packet Network Security Sublayer**. It is primarily targeted at the lowest layer of the automation pyramid—connecting sensors and actuators to control units where traditional internet-style security (which might demand 256-bit overheads) is mathematically impossible due to extreme packet size limitations (e.g., standard CAN or CAN FD frames).
@@ -44,166 +42,147 @@ SPsec security operates on various pre-shared keys defined by strict priority an
 
 Security mechanisms include 1:1 sessions for mutual authentication (resembling cTLS/TLS-PSK), uniqueness values to prevent replay attacks, and a Secure Heartbeat for injection detection.
 
-## Repository Structure
+## Modular Repository Structure
 
 - **[common/](./common/README.md)**: Shared utilities handling cryptographic primitives, key management, message formatting, and backend abstractions for wolfSSL and mbedTLS.
 - **[platform/](./platform/README.md)**: Hardware/OS Abstraction Layer (HAL) providing unified access to underlying requirements like CAN interfaces, non-volatile storage, secure random number generation, and timers.
 - **[spsec_can_protocol/](./spsec_can_protocol/README.md)**: Logic mapping the SPsec Sublayer Data and Control planes down to CAN FD frames, satisfying the low-overhead requirements of small-packet serial networks.
 - **[spsec_participant/](./spsec_participant/README.md)**: The main SPSEC Participant application, implementing the SPsec roles and state machines (e.g. WAITING, SECURE) while orchestrating the separation of control and data planes.
-- **[canopens_configurator_python/](./canopens_configurator_python/README.md)**: Python GUI/CLI tool (`spsec_cli.py`) for provisioning and configuring participants; optional unless you need the configurator or its e2e/GUI tests.
 
-Supporting, non-submodule pieces: `wireshark/spsec.lua` (a Wireshark/tshark dissector for the protocol, see [Testing](#testing)) and `cmake/lpc55s16_toolchain.cmake` (cross-compile toolchain for the LPC55S16 target, see [Build Configuration](#build-configuration)).
+## Python configurator (submodule)
 
-## Getting Started
+The Python configurator (`canopens_configurator_python`, library `spsec_configurator`) provisions participants. It is the
+submodule `canopens_configurator_python`; the participant build and its ctest do not need it. The end-to-end scripts
+`tests/run_e2e*.sh`, the interactive GUI demo `tests/run_interactive_gui.sh`, the live capture `tests/wireshark_live_capture.sh`,
+the live GUI and fault-injection suites in `tests/live/` and the tools `tests/send_message.py`/`.sh` find it through
+`tests/configurator_env.sh`:
 
-1. **Clone** the repository, then pull the required submodules (the shared
-   code is split across several git submodules; `canopens_configurator_python`
-   is only needed for the GUI/configurator e2e tests):
-   ```bash
-   git submodule update --init common platform spsec_participant spsec_can_protocol
-   git submodule update --init external/wolfssl   # default crypto backend
-   git submodule update --init canopens_configurator_python  # optional, for GUI tests
-   ```
-2. **Provision CAN interfaces.** For virtual testing run `sudo ./setup_vcan.sh` to create `vcan0` through `vcan10` (the default range; pass a number, e.g. `sudo ./setup_vcan.sh 20`, to raise the top index - the full test suite in `run_all_tests.sh` needs up to `vcan20`). Must be run as root. For hardware, configure your `canX` devices with matching bit rates (2 Mbps data by default).
-3. **Build** (CMake 3.19+):
-   ```bash
-   cmake -B build -S .
-   cmake --build build -j$(nproc)
-   ```
-   This defaults to the wolfSSL backend, AES-GCM, and an 8-byte salt. For other crypto backends, algorithms, salt lengths, or the CMake presets shortcut, see [Build Configuration](#build-configuration).
-4. **Run** Run 2 participants and timesync:
-   ```bash
-   ./build/spsec_participant -s vcan0 -i vcan1 -p 123 -l DEBUG
-   ./build/spsec_participant -s vcan0 -i vcan2 -p 124 -l DEBUG
-   ./build/spsec_participant -s vcan0 -i vcan3 -t -p 120 -l DEBUG
-   ```
-5. **Prepare keys.** Supply a dictionary file like `tests/example_keys.txt` with -k if want to test without configuration
-   ```bash
-   ./build/spsec_participant -s vcan0 -i vcan1 -p 123 -l DEBUG -k tests/example_keys.txt
-   ```
-   > The bundled `tests/example_keys.txt` holds **public test vectors** only — never ship real keys in-tree.
+1. `SPSEC_CONFIGURATOR_SRC`: its `src/` directory, else
+2. the submodule `canopens_configurator_python/src`, else
+3. the sibling checkout `../canopens_configurator_python/src`.
 
-The participant starts in the `WAITING` state and transitions to `SECURE` after negotiating time and session keys.
-
-6. **Test** To send data from vcan1 to vcan2 over participants run:
-   ```bash
-   pip install -r tests/requirements.txt
-   python ./tests/receive_can_data.py
-   python ./tests/send_can_data.py
-   ```
-
-## Build Configuration
-
-### Crypto Backend
-
-This project supports two crypto backends. The **default is wolfSSL**.
-Your obligations differ depending on which backend you use — see [License](#license).
-
-wolfSSL and mbedTLS are both included as git submodules, and **neither is
-initialized by a plain `git submodule update --init`** (which only pulls the
-required, non-crypto submodules above) - you pick one crypto backend
-explicitly.
-
-**wolfSSL (default).** `run_all_tests.sh` looks for the wolfSSL build at `build/`
-(this is the default backend, so no `-DSPSEC_CRYPTO_BACKEND` needed):
+Without any of them they stop with exit status 2 and a message that says so.
 
 ```bash
-git submodule update --init external/wolfssl
-cmake -B build -S .
-cmake --build build -j$(nproc)
+git submodule update --init canopens_configurator_python
+bash canopens_configurator_python/setup_env.sh        # its .venv with requirements.txt
+source canopens_configurator_python/.venv/bin/activate
 ```
-
-**mbedTLS.** `run_all_tests.sh` picks this up automatically (as an extra CTest phase
-alongside the wolfSSL build above) if it finds it at `build_mbedtls/`:
-
-```bash
-git submodule update --init external/mbedtls
-cmake -B build_mbedtls -S . -DSPSEC_CRYPTO_BACKEND=mbedtls
-cmake --build build_mbedtls -j$(nproc)
-```
-
-`CMakePresets.json` also defines named presets (`linux-wolfssl`,
-`linux-mbedtls`, plus debug/sanitizer/LPC55S16-cross-compile variants) if
-you'd rather use `cmake --preset <name>` instead of the flags above - those
-build to `build/<preset-name>/` instead of the flat directories shown here, so
-point `SPSEC_BUILD_DIR`/`-B` at the right one when combining presets with the
-test scripts below.
-
-### Salt Length
-
-The pre-shared/provisioning salt length is a build-time option (`common/include/keys.h`,
-`SALT_LEN`, default 8 bytes per the SPsec spec):
-
-```bash
-cmake -B build -S . -DSPSEC_SALT_LEN=8            # default, SPsec-spec size
-cmake -B build_salt12 -S . -DSPSEC_SALT_LEN=12     # fills the control-plane nonce with no zero-padding
-```
-
-(`build_salt12/` is the name `run_all_tests.sh` looks for when adding the 12-byte-salt CTest phase.)
-
-The **participant and configurator must be built with the same `SPSEC_SALT_LEN`**
-and use a matching-length salt in their keys file for a given session. (16 bytes was considered and rejected: it behaves identically to 12 in every code path - the extra bytes are never consumed.)
-
-### Algorithm Selection (ASCON-128)
-
-**ASCON-128 does *not* need a longer salt or any other build option** - it works
-against the plain default build. The data-plane nonce length is derived
-per-algorithm at runtime via `crypto_get_nonce_len(algorithm)` (12 bytes for
-AES-GCM/ChaCha20-Poly1305, 16 for ASCON-128), not from a build-time knob.
-
-Select the algorithm at runtime with `spsec_participant --ascon` or `--chacha` (default AES-GCM); the `canopens_configurator` binary needs the same flag for a given session, since AEAD tags are algorithm-specific.
-
-ASCON-128 is only implemented in the wolfSSL backend — a `--ascon` run needs the configurator built with wolfSSL too, even if the participant already defaults to it (see `tests/run_e2e_matrix.sh` for a full worked example across salt lengths, ASCON, and both crypto backends).
 
 ## License
 
-This project's source code is licensed under the **BSD 3-Clause License**
-regardless of which crypto backend you choose. See [LICENSE](./LICENSE) for
-full license text.
+This project is licensed under the **BSD 3-Clause License**.
+See [LICENSE](./LICENSE) for full license text.
 
-The obligations below apply only to **compiled binaries** that you distribute,
-and differ depending on which crypto backend you build with:
+---
+
+## ⚠️ CRYPTO Backend & License Notice
+
+This project supports two crypto backends. The **default is wolfSSL**.
+Your obligations differ depending on which backend you use:
 
 | Backend | Backend License | Your binary license |
 |---|---|---|
 | **wolfSSL** (default) | GPLv3 or Commercial | Must be **GPLv3** or requires paid commercial wolfSSL license |
 | **mbedTLS** | Apache-2.0 | Remains **BSD 3-Clause** ✅ |
 
+### Building with wolfSSL (default)
+
+wolfSSL is included as an optional git submodule and is **not initialized by default**.
+You must initialize it manually (about 1.1 GB with history; only this submodule, not `--recursive`):
+
+```bash
+git submodule update --init external/wolfssl
+cmake -B build
+cmake --build build -j
+```
+
 By building with wolfSSL, you accept the terms of its license:
 - **Open source (GPLv3):** https://www.wolfssl.com/license/
 - **Commercial license:** available at https://www.wolfssl.com/license/ ($7,500/SKU)
 
+### Building with mbedTLS (BSD 3-Clause compatible)
+
+```bash
+git submodule update --init external/mbedtls
+cmake -B build -DSPSEC_CRYPTO_BACKEND=mbedtls
+cmake --build build -j
+```
+
 mbedTLS is licensed under Apache-2.0, which is fully compatible with BSD 3-Clause.
 No additional license obligations apply.
 
-## Testing
+---
 
-`run_all_tests.sh` (repo root; `tests/run_all_tests.sh` is the same file via
-symlink) drives the full suite: 40 CMake/CTest unit tests plus 20+
-shell-driven end-to-end scenarios (dynamic join/leave, rekeying, code update,
-power-cut recovery, multi-algorithm stability, scale tests up to 20 nodes,
-and more - see `tests/run_e2e_*.sh` for the full list).
+## Salt length and ASCON-128
 
-```bash
-pip install -r tests/requirements.txt   # python-can, pytest, pycryptodome
-pip install -r canopens_configurator_python/requirements.txt  # needed by the pytest phase below
-sudo ./setup_vcan.sh 20                 # provisions vcan0..vcan20
-./run_all_tests.sh                      # full suite
-./run_all_tests.sh --unit-only          # CTest + pytest, skips e2e/vcan - no sudo needed, CI-friendly
-```
+The pre-shared salt is fixed at 16 bytes (128 bit, SPsec302 v1.44 §2.5;
+`common/include/keys.h` `SALT_LEN`); the former `-DSPSEC_SALT_LEN=8|12` option
+is gone. AEAD nonces take the length the method requires: the 64-bit
+timestamp (data plane) or 32-bit session counter (sessions), then the CAN ID
+low 16 bits (data plane), then the lowest salt bytes (SPsec302 §1.4, §2.10,
+§3.4). Storage written with an 8- or 12-byte salt is not readable any more;
+such devices need a Manufacturer Reset (7Fh) and re-provisioning.
 
-Some suites are optional and skip cleanly (with a note in the output) when
-their tool isn't installed:
+**ASCON-128 does *not* need a longer salt or any other build option** - it works
+against the plain default build. The data-plane nonce length is derived
+per-algorithm at runtime via `crypto_get_nonce_len(algorithm)` (12 bytes for
+AES-GCM/ChaCha20-Poly1305, 16 for ASCON-128), not from a build-time knob.
 
-| Tool | Needed for |
-|---|---|
-| `tshark` | `run_wireshark_dissector_test.sh` / the Lua dissector in `wireshark/` |
-| `valgrind` | `tests/run_under_valgrind.py` memcheck runs |
-| `arm-none-eabi-gcc` (`gcc-arm-none-eabi` package) | `run_cross_compile_lpc55s16.sh` cross-compile smoke test (still fails past the crypto/common layer without the NXP MCUXpresso SDK - set `MCUX_SDK_PATH` to go further; this repo doesn't vendor the SDK) |
-| `python3-tk` (system package, not pip) | `run_e2e_gui.sh` / `run_interactive_gui.sh` |
+Select the algorithm at runtime with `spsec_participant --ascon` or `--chacha` (default AES-GCM); the configurator (`canopens_configurator_python/spsec_cli.py`) needs the same flag for a given session, since AEAD tags are algorithm-specific.
 
-`tests/example_keys_short_salt.txt` / `tests/example_keys_salt12.txt` are the
-matching key files for the two `SPSEC_SALT_LEN` build options (see [Build Configuration](#build-configuration)).
+ASCON-128 is only implemented in the wolfSSL backend — a `--ascon` run needs the configurator built with wolfSSL too, even if the participant already defaults to it (`tests/run_e2e_matrix.sh` covers ASCON and both crypto backends).
+
+---
+
+> **Note:** This project (its source code) is licensed under BSD 3-Clause regardless
+> of which crypto backend you choose. The license obligations described above apply to
+> **compiled binaries** that you distribute, not to this repository itself.
+
+## Quickstart
+
+1. **Clone** the repository and initialise only the submodules the build needs, one by one (never `--recursive`: that
+   pulls wolfSSL, about 1.1 GB, and nested submodules nothing here uses):
+   ```bash
+   git submodule update --init common platform spsec_participant spsec_can_protocol external/mbedtls
+   git submodule update --init external/wolfssl        # optional: the wolfSSL backend (default) and ASCON-128
+   ```
+2. **Provision CAN interfaces.** For virtual testing run `sudo ./setup_vcan.sh`: it creates `vcan0` to `vcan10` (MTU 72);
+   `sudo ./setup_vcan.sh 3` creates only `vcan0` to `vcan3`. Below, `vcan0` is the secure bus and `vcan1` to `vcan3` the
+   insecure sides. For hardware, configure your `canX` devices with matching bit rates (2 Mbps data by default).
+3. **Build** (mbedTLS backend; the default backend wolfSSL needs `external/wolfssl`, see the licence notice above):
+   ```bash
+   cmake -B build -DSPSEC_CRYPTO_BACKEND=mbedtls
+   cmake --build build -j
+   ```
+4. **Run** two participants and the Sync role (one terminal each, or with `> pNNN.log 2>&1 &`):
+   ```bash
+   ./build/spsec_participant -s vcan0 -i vcan3 -t -p 120 -l DEBUG
+   ./build/spsec_participant -s vcan0 -i vcan1 -p 123 -l DEBUG
+   ./build/spsec_participant -s vcan0 -i vcan2 -p 124 -l DEBUG
+   ```
+   They start in the `WAITING` state: without keys nothing is exchanged yet.
+5. **Provision** every participant with the Python configurator (the submodule, see "Python configurator" above) and the
+   public example keys:
+   ```bash
+   for pid in 120 123 124; do
+       python3 canopens_configurator_python/spsec_cli.py -i vcan0 -p "$pid" -k tests/example_keys.txt
+   done
+   ```
+   Each participant logs `set SECURE state` once it has its keys and the time of the Sync role. Keys and configuration are
+   stored, so a restarted participant comes back SECURE.
+
+   Without a configurator, for a quick test only, a participant can read its keys from a file at start: add
+   `-k tests/example_keys.txt` to each line of step 4.
+   > The bundled `tests/example_keys.txt` holds **public test vectors** only — never ship real keys in-tree.
+
+6. **Test** To send data from vcan1 to vcan2 over participants run (the packages in a virtual environment):
+   ```bash
+   python3 -m venv .venv && . .venv/bin/activate
+   pip install -r tests/requirements.txt
+   python ./tests/receive_can_data.py
+   python ./tests/send_can_data.py
+   ```
 
 ## CLI Summary
 
@@ -211,7 +190,63 @@ matching key files for the two `SPSEC_SALT_LEN` build options (see [Build Config
 | ---------------------------- | ---------------------------------------------------------------- | -------- |
 | `-s`, `--secure-if <name>`   | Secure CAN FD interface.                                         | `vcan0`  |
 | `-i`, `--insecure-if <name>` | Insecure CAN FD interface.                                       | `vcan1`  |
-| `-l`, `--log-level <level>`  | Log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). | `DEBUG`  |
-| `-p`, `--id <0-127>`         | Participant identifier (7-bit).                                  | `123`    |
+| `-l`, `--log-level <level>`  | Log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). | `INFO`   |
+| `-p`, `--id <1-127>`         | Participant identifier (7-bit).                                  | `123`    |
 | `-k`, `--keys_file <path>`   | Key dictionary file (required for secure sessions).              | _unset_  |
 | `-t`, `--timesync`           | Enable time authority role.                                      | Disabled |
+
+
+## Send your own messages
+
+`tests/send_message.py` (wrapper `tests/send_message.sh`, which also finds the configurator) sends your own messages through
+a network that is **already set up**: it puts plain CAN FD frames into the insecure side of participant A (`-i`, default
+`vcan1`), A protects them with SPsec and puts them on the secure bus (`-s`, `vcan0`), the peer participant B decrypts them
+and outputs them on ITS insecure side, where the script prints what arrives (decoded id and data, latency). It is the same
+idea as the LPC serial bridge, with a CAN interface instead of a serial line.
+
+```bash
+# on a network set up as in the Quickstart (A: -i vcan1, B: -i vcan2, Sync role -t, all provisioned and SECURE)
+tests/send_message.sh --id 0x123 --data DEADBEEF --listen-if vcan2
+tests/send_message.sh --id 0x181 --text hello --count 10 --rate 5 --listen-if vcan2 --secure-if vcan0 --show-wire
+tests/send_message.sh --interactive --listen-if vcan2        # lines: 'ID HEX', 'ID text:hello', or only 'HEX' (last ID)
+tests/send_message.sh --echo --listen-if vcan2               # on the peer: every frame comes back
+tests/send_message.sh --id 0x123 --data 01 --listen-if vcan1 # ... round trip A -> B -> echo -> B -> A
+```
+
+| Option | Meaning |
+| ------ | ------- |
+| `--insecure-if IF` (`vcan1`) | insecure side of A: the frames go in here |
+| `--secure-if IF` (`vcan0`) | the secure bus (preflight; `--show-wire`) |
+| `--id ID` (`0x123`), `--extended` | 11-bit identifier; 29-bit only with `--extended`, not in the control plane ranges (top byte 02h, 06h, 0Ah, 12h, 1Ah, 1Eh) |
+| `--data HEX` / `--text STRING` | payload, 0 to 48 bytes (`SPSEC_DATA_PLANE_MAX_PAYLOAD`; more is refused with exit status 1) |
+| `--count N`, `--rate HZ` | repeat the frame (20 frames/s; 0 = as fast as possible) |
+| `--listen-if IF`, `--listen SECS` | insecure side of B: what arrives there is printed with its latency; wait up to SECS (2) for the last frame |
+| `--show-wire` | also the frames of the sent ids on the secure bus: ciphertext, padding, 2 byte stamp, 8 byte tag; flags plaintext (authentication-only mode) |
+| `--echo` (`--echo-id ID`) | peer mode: receive on `--listen-if` and send every data frame back into the same interface |
+| `--interactive` | read frames from stdin until `quit` |
+| `--out FILE`, `--all` | write `<id hex> <data hex> <latency ms>` per arrived frame; print the other frames of `--listen-if` too |
+
+The participant bridges **CAN FD frames only** (a classic CAN frame is dropped), so the script sends every frame as CAN FD with
+BRS, also those of 8 bytes or less; B outputs the same identifier and data. The repository has no echo application of its own: `--echo`
+is that application.
+
+**The script never provisions, flashes or changes keys.** Its preflight is read-only: the interfaces exist, are up and have
+MTU 72; the participants run on the given interfaces (process table: `spsec_participant` with the matching `-s`/`-i`) and a Sync
+role (`-t`) runs on the secure side; each participant is Secure, read from its log (the last `State transition`; the participant
+logs it at every log level, so `> file 2>&1` as in the end-to-end test is enough; a participant that logs to a terminal shows
+"state unknown" and the check relies on the transfer). If the network is not set up it prints what is wrong and the exact commands
+that set it up (the participant start lines of the end-to-end test and the configurator `spsec_cli.py`) and exits with status 2.
+Exit status: 0 ok, 1 usage error, 2 not set up, 3 frames did not arrive. Options that go beyond the read-only check, all off by default:
+
+- `--wait-secure SECS`: wait for the participants to reach Secure (a freshly provisioned follower needs about 5 s).
+- `--probe`: also ask each participant through the configurator library (`SPSEC_CONFIGURATOR_SRC`; session with the integrator
+  key of `--keys`, default `tests/example_keys.txt`; reads D0h, writes nothing). A session leaves Secure for about 5 s; the script waits.
+- `--setup`: runs exactly the printed commands on an empty network (starts Sync role 120 on `--setup-sync-if`, 121 on
+  `--insecure-if`, 122 on `--listen-if`, provisions them with the example keys, waits for Secure, then sends), logs in `--setup-dir`;
+  the participants stay running.
+
+Test: `tests/run_e2e_send_message.sh` starts the three participants on `vcan0`-`vcan3` (override `SM_SECURE_IF`, `SM_A_IF`, `SM_B_IF`,
+`SM_SYNC_IF`; `vcan4`, `SM_FREE_IF`, is only listened on; it refuses to start when a participant already uses them: the other end-to-end tests use the same interfaces), provisions them with
+the configurator (the test's own setup), sends text, 48 byte, empty, 29-bit and burst messages in both directions, checks the arrival and the
+ciphertext, the echo round trip, the interactive mode and `--probe`, the negative cases (no participants, not provisioned, payload too
+long, identifier out of range, interface missing, nothing arrives) and `--setup` on an empty network.

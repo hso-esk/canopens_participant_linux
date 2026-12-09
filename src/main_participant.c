@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <time.h>
 
@@ -35,7 +36,7 @@ int main(int argc, char *argv_ptr[]) {
   bool use_ascon = false;
   bool auth_only_mode = false;
   bool use_bin_storage = false;
-  uint32_t accept_window_ticks = SPSEC_ACCEPT_WINDOW_TICKS; /* Default 150 = 15 ms */
+  uint8_t ts_validity_bits = SPSEC_TS_VALIDITY_BITS_DEFAULT;
   uint64_t sync_broadcast_wait_us = 0;
   bool sync_broadcast_wait_set = false;
   uint64_t sync_broadcast_interval_us = 0;
@@ -59,7 +60,7 @@ int main(int argc, char *argv_ptr[]) {
                                   {"ascon", no_argument, 0, 'a'},
                                   {"auth-only", no_argument, 0, 'A'},
                                   {"bin-storage", no_argument, 0, 'b'},
-                                  {"accept-window", required_argument, 0, 'w'},
+                                  {"ts-validity-bits", required_argument, 0, 'w'},
                                   {"sync-broadcast-wait", required_argument, 0,
                                    OPT_SYNC_BROADCAST_WAIT},
                                   {"sync-broadcast-interval", required_argument, 0,
@@ -112,11 +113,13 @@ int main(int argc, char *argv_ptr[]) {
     case 'w': {
       char *end_ptr = NULL;
       long w = strtol(optarg, &end_ptr, 10);
-      if (*end_ptr != '\0' || w < 0 || w > 40950) { // 40950 ticks = full 12-bit range (~4095 ms)
-        fprintf(stderr, "Acceptance window must be 0-40950 ticks (0.1ms each)\n");
+      if (*end_ptr != '\0' || w < SPSEC_TS_VALIDITY_BITS_MIN ||
+          w > SPSEC_TS_VALIDITY_BITS_MAX) {
+        fprintf(stderr, "Timestamp validity bits must be %d-%d\n",
+                SPSEC_TS_VALIDITY_BITS_MIN, SPSEC_TS_VALIDITY_BITS_MAX);
         return 1;
       }
-      accept_window_ticks = (uint32_t)w;
+      ts_validity_bits = (uint8_t)w;
       break;
     }
     case OPT_SYNC_BROADCAST_WAIT: {
@@ -124,8 +127,8 @@ int main(int argc, char *argv_ptr[]) {
       long ms = strtol(optarg, &end_ptr, 10);
       if (*end_ptr != '\0' || ms < 0 || ms > 3600000L) {
         fprintf(stderr,
-                "Sync broadcast wait must be 0-3600000 ms (0 disables "
-                "Sync-restart detection)\n");
+                "Sync timeout must be 0-3600000 ms (0 disables the "
+                "SNC_REFR_TIMEOUT check)\n");
         return 1;
       }
       sync_broadcast_wait_us = (uint64_t)ms * 1000ULL;
@@ -156,7 +159,7 @@ int main(int argc, char *argv_ptr[]) {
     default:
       fprintf(stderr,
               "Usage: %s [-s secure_if] [-i insecure_if] [-l log_level] [-p "
-              "id] [-k keys_file] [-t] [--chacha] [--ascon] [--auth-only] [--bin-storage] [-w accept_window_ticks]\n",
+              "id] [-k keys_file] [-t] [--chacha] [--ascon] [--auth-only] [--bin-storage] [-w ts_validity_bits]\n",
               argv_ptr[0]);
       fprintf(stderr, "  -t, --timesync    Enable timesync role (acts as time "
                       "sync server)\n");
@@ -168,13 +171,12 @@ int main(int argc, char *argv_ptr[]) {
       fprintf(stderr, "  --auth-only       Enable authentication-only mode (no "
                       "encryption, data_ptr in AAD)\n");
       fprintf(stderr, "  --bin-storage     Use binary file format for storage instead of text\n");
-      fprintf(stderr, "  -w, --accept-window <ticks>  Data-plane replay acceptance window in reference\n"
-                      "                               0.1ms ticks, i.e. a fixed time regardless of the\n"
-                      "                               configured CAN FD data bitrate (default 150 = 15 ms)\n");
-      fprintf(stderr, "      --sync-broadcast-wait <ms>  Silence window after which an unverifiable sync\n"
-                      "                               broadcast is treated as a Sync-role restart and the\n"
-                      "                               node re-authenticates (default 30000, 3x the\n"
-                      "                               broadcast interval; 0 disables)\n");
+      fprintf(stderr, "  -w, --ts-validity-bits <n>  Timestamp Validity Bits, 8-12: the data-plane\n"
+                      "                               acceptance window is +/-2^(n-1) ticks of 100 us\n"
+                      "                               (default 9 = +/-25.6 ms); same on all participants\n");
+      fprintf(stderr, "      --sync-broadcast-wait <ms>  Sync timeout: report SNC_REFR_TIMEOUT when no Sync\n"
+                      "                               Time Broadcast verified for this long (default\n"
+                      "                               25000, 2.5x the broadcast interval; 0 disables)\n");
       fprintf(stderr, "      --sync-broadcast-interval <ms>  Sync role's periodic re-sync broadcast\n"
                       "                               interval (default 10000, paper v2 SS586/SS717)\n");
       fprintf(stderr, "      --csalt-regen <mode>     When the Sync role draws a fresh comm-key derivation\n"
@@ -235,7 +237,7 @@ int main(int argc, char *argv_ptr[]) {
                          insecure_if_ptr, keys_file_ptr, true, 0, 0,
                          cli_algorithm_set ? &cli_algorithm : NULL,
                          auth_only_mode, use_bin_storage,
-                         accept_window_ticks) < 0) {
+                         ts_validity_bits) < 0) {
       LOG_ERROR("main", "Failed to initialize participant");
       return -1;
     }
@@ -244,7 +246,7 @@ int main(int argc, char *argv_ptr[]) {
                          insecure_if_ptr, keys_file_ptr, false, 0, 0,
                          cli_algorithm_set ? &cli_algorithm : NULL,
                          auth_only_mode, use_bin_storage,
-                         accept_window_ticks) < 0) {
+                         ts_validity_bits) < 0) {
       LOG_ERROR("main", "Failed to initialize participant");
       return -1;
     }
@@ -254,20 +256,38 @@ int main(int argc, char *argv_ptr[]) {
   // so no participant_init() signature change is needed for two runtime knobs.
   if (sync_broadcast_interval_set) {
     participant.timesync.broadcast_interval_us = sync_broadcast_interval_us;
+    // Sync timeout defaults to 2.5 x the Sync cycle (SPsec302 v1.44 §6.6.1).
+    participant.timesync.sync_timeout_us = sync_broadcast_interval_us * 5 / 2;
   }
   if (sync_broadcast_wait_set) {
-    participant.timesync.broadcast_wait_us = sync_broadcast_wait_us;
+    participant.timesync.sync_timeout_us = sync_broadcast_wait_us;
   }
   participant.timesync.csalt_regen_mode = csalt_regen_mode;
   LOG_INFO(logger_name_ptr,
-           "Sync-restart detection: broadcast_interval=%llu us, wait=%llu "
-           "us, csalt regen=%s",
+           "Sync: broadcast_interval=%llu us, timeout=%llu us, csalt regen=%s",
            (unsigned long long)participant.timesync.broadcast_interval_us,
-           (unsigned long long)participant.timesync.broadcast_wait_us,
+           (unsigned long long)participant.timesync.sync_timeout_us,
            csalt_regen_mode == SPSEC_CSALT_REGEN_POWER_UP ? "powerup"
                                                           : "secure-entry");
 
+  if (participant.spsec_disabled) {
+    // SPsec302 v1.44 §2.3.5.1: without a Participant ID the device cannot be addressed;
+    // re-enabling needs local means (clearing the stored configuration).
+    LOG_WARNING(logger_name_ptr,
+                "SPsec disabled by Participant ID 0 (register 60h) - not starting");
+    participant_destroy(&participant);
+    return 0;
+  }
   participant_start_main_loop(&participant);
   participant_destroy(&participant);
+  if (participant_restart_requested()) {
+    // Device Reset (7Dh): start again from scratch, which also activates
+    // settings that take effect on the next power cycle.
+    fprintf(stderr, "Device reset: restarting %s\n", argv_ptr[0]);
+    fflush(NULL);
+    execv("/proc/self/exe", argv_ptr);
+    perror("execv");
+    return 1;
+  }
   return 0;
 }

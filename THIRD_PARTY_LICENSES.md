@@ -40,7 +40,7 @@ git submodule update --init external/wolfssl
 
 | Field | Value |
 | :--- | :--- |
-| **Version** | 3.x (or as initialized via submodule) |
+| **Version** | 2.28.x (v2.28.10 as initialized via submodule) |
 | **Website** | https://www.trustedfirmware.org/projects/mbed-tls/ |
 | **Repository** | https://github.com/Mbed-TLS/mbedtls |
 | **License** | Apache License 2.0 |

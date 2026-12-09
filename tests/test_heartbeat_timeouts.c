@@ -9,7 +9,13 @@
  * included within the root folder of this work.
  */
 
-/* Unit tests for heartbeat timing and timeout detection. */
+/** @file test_heartbeat_timeouts.c
+ * @brief Tests for participant_check_heartbeat_timing() and participant_check_heartbeat_timeouts(). */
+
+/* Must precede any include so unistd.h exposes usleep() under -std=c11. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -21,6 +27,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                       \
@@ -87,131 +94,59 @@ int main(void) {
     CHECK(ret == 0, "A3: cycle_position < slot_offset returns 0 (waits for slot)");
   }
 
-  // PART B: Heartbeat timeout detection and monitoring
+// PART B (SPsec302 v1.44 §6.7.1): monitored from the first verified heartbeat; never-heard
+// participants are not.
+  p.state_info.state = SPSEC_STATE_SECURE;
 
-  // B1: Disabled timing skips monitor processing
-  destroy_test_participant(&p);
-  init_test_participant(&p);
+  // B1: Disabled timing skips monitoring
   p.heartbeat.timing = SPSEC_HEARTBEAT_DISABLED;
-  p.heartbeat.last_received[0] = 111;
-  p.heartbeat.last_received[1] = 222;
-  p.heartbeat.last_received[2] = 333;
-  p.heartbeat.last_received[3] = 444;
-  {
-    signed char ret = participant_check_heartbeat_timeouts(&p);
-    CHECK(ret == 0, "B1: SPSEC_HEARTBEAT_DISABLED returns 0");
-    CHECK(p.heartbeat.last_received[0] == 111, "B1: last_received[0] unchanged (111)");
-    CHECK(p.heartbeat.last_received[1] == 222, "B1: last_received[1] unchanged (222)");
-    CHECK(p.heartbeat.last_received[2] == 333, "B1: last_received[2] unchanged (333)");
-    CHECK(p.heartbeat.last_received[3] == 444, "B1: last_received[3] unchanged (444)");
-  }
-
-  // B2: Empty monitor list returns 0 with no slots processed
-  destroy_test_participant(&p);
-  init_test_participant(&p);
-  p.heartbeat.timing = SPSEC_HEARTBEAT_1S;
-  {
-    signed char ret = participant_check_heartbeat_timeouts(&p);
-    CHECK(ret == 0, "B2: all monitor slots unused returns 0");
-    CHECK(p.heartbeat.last_received[0] == 0, "B2: last_received[0] stays 0");
-    CHECK(p.heartbeat.last_received[1] == 0, "B2: last_received[1] stays 0");
-    CHECK(p.heartbeat.last_received[2] == 0, "B2: last_received[2] stays 0");
-    CHECK(p.heartbeat.last_received[3] == 0, "B2: last_received[3] stays 0");
-  }
-
-  // B3: First check for unrecorded node arms timeout window without firing an event
-  destroy_test_participant(&p);
-  init_test_participant(&p);
-  p.heartbeat.timing = SPSEC_HEARTBEAT_1S;
-  p.heartbeat.monitor.participant_ids[0] = 5;
-  p.heartbeat.last_received[0] = 0;
+  p.heartbeat.last_received[5] = 1;
   p.state_info.last_event = 0x1111;
   {
     signed char ret = participant_check_heartbeat_timeouts(&p);
-    CHECK(ret == 0, "B3: first-ever check arms timeout returns 0");
-    CHECK(p.heartbeat.last_received[0] != 0, "B3: last_received[0] armed to current_time (nonzero)");
-    CHECK(p.state_info.last_event == 0x1111, "B3: last_event unchanged (0x1111, no event fired)");
+    CHECK(ret == 0, "B1: SPSEC_HEARTBEAT_DISABLED returns 0");
+    CHECK(p.heartbeat.last_received[5] == 1, "B1: table unchanged");
+    CHECK(p.state_info.last_event == 0x1111, "B1: no event");
   }
 
-  // B4: Timeout detection and window re-arm
-  destroy_test_participant(&p);
-  init_test_participant(&p);
-  p.heartbeat.timing = SPSEC_HEARTBEAT_250MS;  // cycle_ms=250, timeout_us=625000
-  p.heartbeat.monitor.participant_ids[0] = 5;
-  p.heartbeat.last_received[0] = 0;
-  uint64_t timeout_us = 250ULL * 2500ULL;  // 625,000us = 2.5 * 250ms
-
-  // First call: arms last_received[0] to current_time
-  participant_check_heartbeat_timeouts(&p);
-
-  // Capture the armed value
-  uint64_t armed = p.heartbeat.last_received[0];
-  CHECK(armed > 0, "B4-setup: armed value is nonzero");
-
-  // Roll it back to simulate elapsed time > timeout_us
-  if (armed > timeout_us + 1000) {
-    p.heartbeat.last_received[0] = armed - (timeout_us + 1000);
-  } else {
-    p.heartbeat.last_received[0] = 1;
+  // B2: Never-heard participants are not monitored
+  p.heartbeat.timing = SPSEC_HEARTBEAT_1S;
+  memset(p.heartbeat.last_received, 0, sizeof(p.heartbeat.last_received));
+  {
+    signed char ret = participant_check_heartbeat_timeouts(&p);
+    CHECK(ret == 0, "B2: returns 0");
+    CHECK(p.state_info.last_event == 0x1111, "B2: no event for never-heard nodes");
+    CHECK(p.state_info.state == SPSEC_STATE_SECURE, "B2: state stays SECURE");
   }
-  uint64_t rolled_back = p.heartbeat.last_received[0];
-  CHECK(rolled_back > 0, "B4-setup: rolled-back value is nonzero");
 
-  // Set sentinel not 0xEF05
+  // B3: Participant heard recently is not reported
+  uint64_t now = timer_get_current_time_us(&p.timer);
+  p.heartbeat.last_received[5] = now;
+  {
+    participant_check_heartbeat_timeouts(&p);
+    CHECK(p.state_info.last_event == 0x1111, "B3: no event within 2.5x cycle");
+    CHECK(p.heartbeat.last_received[5] == now, "B3: still monitored");
+  }
+
+  // B4: Heartbeat lost: EFxxh, WARNING, monitoring stops
+  p.heartbeat.timing = SPSEC_HEARTBEAT_250MS; // timeout 625 ms
+  p.heartbeat.last_received[5] = timer_get_current_time_us(&p.timer);
+  usleep(700000);
+  p.heartbeat.last_received[9] = timer_get_current_time_us(&p.timer); // still alive
+  {
+    participant_check_heartbeat_timeouts(&p);
+    CHECK(p.state_info.last_event == (SPSEC_SDP_HB_LOSS_BASE + 5),
+          "B4: last_event == SDP_HB_LOSS for participant 5 (0xEF05)");
+    CHECK(p.state_info.state == SPSEC_STATE_WARNING, "B4: heartbeat loss -> WARNING");
+    CHECK(p.heartbeat.last_received[5] == 0, "B4: lost participant no longer monitored");
+    CHECK(p.heartbeat.last_received[9] != 0, "B4: other participant still monitored");
+  }
+
+  // B5: A lost participant is not reported again until heard again
   p.state_info.last_event = 0x2222;
-
-  // Second call: should detect timeout
   {
-    signed char ret = participant_check_heartbeat_timeouts(&p);
-    CHECK(ret == 0, "B4: timeout detected returns 0");
-    CHECK(p.state_info.last_event == (SPSEC_SDP_HB_LOSS_BASE + 5),
-          "B4: last_event == SPSEC_SDP_HB_LOSS_BASE + 5 (0xEF05)");
-    CHECK(p.heartbeat.last_received[0] > rolled_back,
-          "B4: last_received[0] re-armed to current_time (> rolled-back value)");
-    CHECK(p.heartbeat.last_received[0] != 0,
-          "B4: last_received[0] is nonzero after re-arm");
-  }
-
-  // B5: Normal check within window does not re-trigger timeout
-  {
-    signed char ret = participant_check_heartbeat_timeouts(&p);
-    CHECK(ret == 0, "B5: no timeout yet returns 0");
-    CHECK(p.state_info.last_event == (SPSEC_SDP_HB_LOSS_BASE + 5),
-          "B5: last_event unchanged (still 0xEF05, not overwritten)");
-    CHECK(p.heartbeat.last_received[0] != 0,
-          "B5: last_received[0] remains armed (nonzero)");
-  }
-
-  // B6: Dynamic monitor update (0x62 write) zeroes last_received to avoid false timeouts
-  printf("Case B6: Dynamic monitor list update clears last_received...\n");
-  {
-    /* Node 5 is monitored and currently armed with an old timestamp */
-    p.heartbeat.timing = SPSEC_HEARTBEAT_1S;
-    p.heartbeat.monitor.participant_ids[0] = 5;
-    p.heartbeat.last_received[0] = 1000ULL; /* very old timestamp */
-
-    /* Update register 0x62 to monitor node 6 in slot 0 */
-    p.state_info.prepared_write_register = SPSEC_REG_SECURE_HEARTBEAT_MONITOR;
-    uint8_t new_monitor_payload[4] = {6, 0, 0, 0};
-    uint8_t *heap_payload_ptr = malloc(4);
-    memcpy(heap_payload_ptr, new_monitor_payload, 4);
-    SPsecClientWriteSegmentRequest *req_ptr = spsecwritesegmentrequest_new(
-        p.participant_id, 1, heap_payload_ptr, 4);
-    free(heap_payload_ptr);
-
-    spsec_ret_t apply_rc = register_apply_write_segment(&p, req_ptr);
-    CHECK(apply_rc == SPSEC_SUCCESS, "B6: register_apply_write_segment for 62h succeeds");
-    CHECK(p.heartbeat.monitor.participant_ids[0] == 6, "B6: slot 0 updated to node 6");
-    CHECK(p.heartbeat.last_received[0] == 0, "B6: last_received[0] is zeroed on update");
-
-    /* Calling timeout check immediately must NOT raise a false positive timeout for node 6! */
-    p.state_info.last_event = 0;
-    signed char hb_rc = participant_check_heartbeat_timeouts(&p);
-    CHECK(hb_rc == 0, "B6: check_heartbeat_timeouts returns 0");
-    CHECK(p.state_info.last_event == 0, "B6: NO false-positive timeout raised for node 6");
-    CHECK(p.heartbeat.last_received[0] != 0, "B6: slot 0 self-armed to current time");
-
-    spsecwritesegmentrequest_free(req_ptr);
+    participant_check_heartbeat_timeouts(&p);
+    CHECK(p.state_info.last_event == 0x2222, "B5: no repeated loss event");
   }
 
   destroy_test_participant(&p);

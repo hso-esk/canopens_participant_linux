@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_dll_events.c
- * @brief Unit tests for Data Link Layer (DLL) event detection.
- */
+/** @file test_dll_events.c
+ * @brief Unit tests for Data Link Layer (DLL) event detection. */
 
 #include "dll_events.h"
 #include "spsec_registers.h"
@@ -68,37 +66,41 @@ static void test_dll_address_guard(void) {
 }
 
 static void test_dll_duplicate_frame(void) {
-  printf("Testing DLL duplicate frame detection...\n");
+  printf("Testing DLL duplicate frame detection (CAN ID, length and data)...\n");
   DLLEventContext ctx;
   dll_events_init(&ctx, 120);
 
   uint32_t can_id = 0x181;
   uint64_t t0 = 1000000ULL;
+  const uint8_t a[] = {1, 2, 3}, b[] = {1, 2, 4}, a_short[] = {1, 2};
+  uint32_t sa = dll_events_content_signature(a, 3), sb = dll_events_content_signature(b, 3);
 
-  /* First frame arrives: accepted */
-  uint16_t evt = dll_events_check_duplicate_frame(&ctx, can_id, t0);
-  CHECK(evt == 0, "first frame accepted");
+  /* No content given: no duplicate check */
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0) == 0, "no content: accepted");
+
+  dll_events_set_frame_content(&ctx, sa);
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0) == 0, "first frame accepted");
   CHECK(ctx.last_received_can_id == can_id, "last_received_can_id updated");
-  CHECK(ctx.last_received_timestamp == t0, "last_received_timestamp updated");
 
-  /* Duplicate frame arrives within 500 us (< 1000 us window): rejected */
-  uint64_t t1 = t0 + 500ULL;
-  evt = dll_events_check_duplicate_frame(&ctx, can_id, t1);
-  CHECK(evt == SPSEC_DLL_DUP_FRAME_IGNORED, "frame within 1000 us rejected as duplicate");
+  /* Equal ID, length and data as the frame immediately before: duplicate */
+  dll_events_set_frame_content(&ctx, sa);
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0 + 500ULL) == SPSEC_DLL_DUP_FRAME_IGNORED,
+        "same ID and data rejected as duplicate");
+  dll_events_set_frame_content(&ctx, sa);
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0 + 900000ULL) == SPSEC_DLL_DUP_FRAME_IGNORED,
+        "no time window: still the frame immediately before");
 
-  /* Different CAN ID within 500 us: accepted */
-  uint32_t different_can_id = 0x201;
-  evt = dll_events_check_duplicate_frame(&ctx, different_can_id, t1);
-  CHECK(evt == 0, "different CAN ID accepted even within window");
+  /* Same ID, other data or other length: accepted (real traffic within 1 ms) */
+  dll_events_set_frame_content(&ctx, sb);
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0 + 600ULL) == 0, "same ID, other data accepted");
+  dll_events_set_frame_content(&ctx, dll_events_content_signature(a_short, 2));
+  CHECK(dll_events_check_duplicate_frame(&ctx, can_id, t0 + 700ULL) == 0, "same ID, other length accepted");
 
-  /* Same CAN ID after window expires (diff = 1500 us >= 1000 us): accepted */
-  uint64_t t2 = t1 + 1500ULL;
-  evt = dll_events_check_duplicate_frame(&ctx, different_can_id, t2);
-  CHECK(evt == 0, "frame after window expires accepted");
+  /* Other ID with the same data: accepted */
+  dll_events_set_frame_content(&ctx, dll_events_content_signature(a_short, 2));
+  CHECK(dll_events_check_duplicate_frame(&ctx, 0x201, t0 + 800ULL) == 0, "other ID accepted");
 
-  /* NULL context safe */
   CHECK(dll_events_check_duplicate_frame(NULL, can_id, t0) == 0, "NULL context returns 0");
-
   dll_events_cleanup(&ctx);
 }
 
@@ -145,7 +147,12 @@ static void test_dll_process_received_frame(void) {
   evt = dll_events_process_received_frame(&ctx, foreign_id, now);
   CHECK(evt == 0, "pipeline accepts valid foreign frame");
 
-  /* Duplicate foreign frame */
+  /* Duplicate foreign frame (same ID and content as the frame before) */
+  const uint8_t d[] = {9, 9};
+  dll_events_set_frame_content(&ctx, dll_events_content_signature(d, 2));
+  evt = dll_events_process_received_frame(&ctx, foreign_id, now + 100ULL);
+  CHECK(evt == 0, "pipeline accepts the first frame with content");
+  dll_events_set_frame_content(&ctx, dll_events_content_signature(d, 2));
   evt = dll_events_process_received_frame(&ctx, foreign_id, now + 200ULL);
   CHECK(evt == SPSEC_DLL_DUP_FRAME_IGNORED, "pipeline catches duplicate frame");
 

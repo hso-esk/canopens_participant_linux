@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_protocol_parsers.c
- * @brief Regression tests for CAN-frame-length floor checks in protocol parsers.
- */
+/** @file test_protocol_parsers.c
+ * @brief Regression tests for CAN-frame-length floor checks in protocol parsers. */
 
 #include "messages.h"
 #include "spsec_common.h"
@@ -126,29 +124,27 @@ static void test_parse_write_segment_request_frame(void) {
   SPsecMessage *msg_ptr = parse_write_segment_request_frame((uint8_t *)arb_id_bytes, &frame);
   CHECK(msg_ptr == NULL, "parse_write_segment_request_frame: len=8 (payload_no_tag=0) rejects");
 
-  /* Test B: floor accepted, smallest table entry (payload_without_tag = 1) */
+  /* Test B: the parser keeps the whole payload; the session splits data,
+   * tag and padding by the length agreed at Write Initiate. */
   frame = make_frame(9);
   msg_ptr = parse_write_segment_request_frame((uint8_t *)arb_id_bytes, &frame);
-  CHECK(msg_ptr != NULL, "parse_write_segment_request_frame: len=9 (payload_no_tag=1) accepts");
+  CHECK(msg_ptr != NULL, "parse_write_segment_request_frame: len=9 accepts");
   if (msg_ptr) {
     SPsecClientWriteSegmentRequest *content_ptr =
         (SPsecClientWriteSegmentRequest *)msg_ptr->msg_content_ptr;
-    CHECK(content_ptr->data_len == 1,
-          "parse_write_segment_request_frame: len=9 -> data_len=1 (smallest table entry)");
+    CHECK(content_ptr->data_len == 9,
+          "parse_write_segment_request_frame: len=9 -> whole payload kept");
     spsecmessage_dispose(msg_ptr);
   }
 
-  /* Test C: between-entries length (payload_without_tag = 3, between 2 and 4) */
-  /* The parser truncates rather than rejects for between-table-entry lengths;
-   * true rejection only happens when payload_without_tag == 0. */
-  frame = make_frame(11);
+  frame = make_frame(64);
   msg_ptr = parse_write_segment_request_frame((uint8_t *)arb_id_bytes, &frame);
-  CHECK(msg_ptr != NULL, "parse_write_segment_request_frame: len=11 (payload_no_tag=3) accepts (truncates to 2)");
+  CHECK(msg_ptr != NULL, "parse_write_segment_request_frame: len=64 accepts");
   if (msg_ptr) {
     SPsecClientWriteSegmentRequest *content_ptr =
         (SPsecClientWriteSegmentRequest *)msg_ptr->msg_content_ptr;
-    CHECK(content_ptr->data_len == 2,
-          "parse_write_segment_request_frame: len=11 -> data_len=2 (greatest-lower-bound truncation)");
+    CHECK(content_ptr->data_len == 64,
+          "parse_write_segment_request_frame: 56-byte segment + tag kept whole");
     spsecmessage_dispose(msg_ptr);
   }
 }
@@ -170,21 +166,23 @@ static void test_parse_timesync_request_frame(void) {
 }
 
 static void test_parse_timesync_response_frame(void) {
-  /* floor = TIMESTAMP_SIZE + 4 + AUTH_TAG_SIZE = 20 */
-  CanFrame frame = make_frame(19);
+  /* floor = TIMESTAMP_SIZE + CSALT_LEN + AUTH_TAG_SIZE = 24 (SPsec302 v1.44 §6.5.2) */
+  CanFrame frame = make_frame(23);
   SPsecMessage *msg_ptr = parse_timesync_response_frame((uint8_t *)arb_id_bytes, &frame);
-  CHECK(msg_ptr == NULL, "parse_timesync_response_frame: len=19 (floor-1) rejects");
+  CHECK(msg_ptr == NULL, "parse_timesync_response_frame: len=23 (floor-1) rejects");
 
-  frame = make_frame(20);
+  frame = make_frame(24);
   msg_ptr = parse_timesync_response_frame((uint8_t *)arb_id_bytes, &frame);
-  CHECK(msg_ptr != NULL, "parse_timesync_response_frame: len=20 (floor) accepts");
+  CHECK(msg_ptr != NULL, "parse_timesync_response_frame: len=24 (floor) accepts");
   if (msg_ptr) spsecmessage_dispose(msg_ptr);
 }
 
 /* Test parse_default_app_data length handling */
 static void test_parse_default_app_data(void) {
   CanFrame frame = make_frame(11);
-  int secure_data_len = 1;  /* Ensure non-zero payload length to avoid malloc(0). */
+  int secure_data_len = 1;  /* satisfies caller's floor: len - 10 = 1 >= 0.
+                               * Avoid len=10/secure_data_len=0 edge which
+                               * triggers malloc(0) inside spsecappdata_new. */
   SPsecMessage *msg_ptr = parse_default_app_data(0x12345678, &frame, secure_data_len);
   CHECK(msg_ptr != NULL, "parse_default_app_data: len=11, secure_data_len=1 accepts");
   if (msg_ptr) spsecmessage_dispose(msg_ptr);

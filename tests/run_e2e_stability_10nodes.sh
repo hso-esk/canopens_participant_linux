@@ -11,16 +11,16 @@
 # included within the root folder of this work.
 #
 
-# Multi-participant SocketCAN stability test across 10 nodes.
-# Usage: tests/run_e2e_stability_10nodes.sh [--duration SECONDS] [--nodes N]
+# Long-running multi-participant SocketCAN stability test; BASE_ID is TSA, BASE_ID + NODES - 1 must be <= 127.
+# Usage: [--duration S] [--nodes N] [--base-id N] [--algo aes-gcm|chacha|ascon] [--auth-only] [--warmup S] [--keep]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_CLI="$REPO_ROOT/canopens_configurator_python/spsec_cli.py"
-PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+CONFIGURATOR_CLI="$CONFIGURATOR_DIR/spsec_cli.py"
+PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 
 DURATION=60
 NODES=10
@@ -214,7 +214,8 @@ while (( SECONDS - started_at < DURATION )); do
   wait "$RX_PID" || fail "receive round $ROUND failed"
   RX_PID=""
 
-  # Require at least one verified round trip within acceptance window.
+  # The 15 ms AppData acceptance window can reject frames as replays within one key epoch;
+  # require at least one accounted round trip instead of exact equality.
   rx_count=0
   tx_count=0
   [[ -s "$tx" ]] && tx_count=$(wc -l < "$tx")

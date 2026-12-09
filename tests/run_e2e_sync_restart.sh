@@ -11,22 +11,22 @@
 # included within the root folder of this work.
 #
 
-# End-to-end test for Sync-role restart recovery.
-# Usage: tests/run_e2e_sync_restart.sh [--keep] [--log-level LEVEL]
+# Sync-role restart recovery (SPsec201 v1.38 §2.2.3.2, SPsec302 v1.44 §2.11): followers warn, then Security Abort (ADR
+# 0008). Usage: tests/run_e2e_sync_restart.sh [--keep] [--log-level LEVEL]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_CLI="$REPO_ROOT/canopens_configurator_python/spsec_cli.py"
+CONFIGURATOR_CLI="$CONFIGURATOR_DIR/spsec_cli.py"
 
 KEEP=0
 LOG_LEVEL="info"
-PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 
 # Shorten the Sync-restart detection window so the test does not have to wait
-# out the 15 s production default.
+# out the 25 s production default.
 SYNC_WAIT_MS=3000
 
 while [[ $# -gt 0 ]]; do
@@ -92,18 +92,20 @@ fi
 export SPSEC_STORAGE_PATH="$RUNDIR/data"
 
 [[ -x "$PARTICIPANT_BIN" ]] || { echo "[sync_restart] $PARTICIPANT_BIN not found; build first" >&2; exit 1; }
-[[ -f "$CONFIGURATOR_CLI" ]] || { echo "[sync_restart] configurator submodule missing" >&2; exit 1; }
+[[ -f "$CONFIGURATOR_CLI" ]] || { echo "[sync_restart] configurator missing: $CONFIGURATOR_CLI" >&2; exit 1; }
 python3 -c "import can, Crypto" 2>/dev/null || {
-  echo "[sync_restart] Python configurator deps missing; pip install -r $REPO_ROOT/canopens_configurator_python/requirements.txt" >&2
+  echo "[sync_restart] Python configurator deps missing; pip install -r $CONFIGURATOR_DIR/requirements.txt" >&2
   exit 1
 }
-# Match on /proc/PID/exe to avoid comm truncation false negatives.
+# Match on /proc/PID/exe, not name or command line: pgrep -f matches shells mentioning the binary,
+# pgrep -x never matches (comm is truncated to 15 chars).
 stale_participants() {
   local target p exe
   target="$(readlink -f "$PARTICIPANT_BIN" 2>/dev/null)" || return 0
   [ -n "$target" ] || return 0
   for p in /proc/[0-9]*; do
-    # Strip deleted suffix to detect stale processes holding old inodes.
+    # A participant started before a rebuild keeps the OLD inode, so its exe link ends in " (deleted)";
+    # strip that suffix or stale processes survive a rebuild and poison the bus.
     exe="$(readlink "$p/exe" 2>/dev/null)"
     exe="${exe% (deleted)}"
     if [ "$exe" = "$target" ]; then
@@ -160,7 +162,7 @@ add_check "followers synchronized before restart" "$([[ $SYNCED_OK -eq 1 ]] && e
 declare -A MARK
 for pid in 121 122; do MARK[$pid]=$(wc -l < "$RUNDIR/p$pid.log"); done
 
-# Restart the Sync role with fresh csalt to verify follower re-sync.
+# --- 2. Restart the Sync role (fresh csalt via --csalt-regen powerup): followers cannot verify its broadcasts ---
 log "restarting the Sync role (pid 120)"
 kill "${PIDS[120]}" 2>/dev/null
 for _ in {1..20}; do kill -0 "${PIDS[120]}" 2>/dev/null || break; sleep 0.1; done
@@ -171,32 +173,41 @@ start_sync_role
 wait_for_log "$RUNDIR/p120.log" "Starting main loop" 10 \
   || fail "Sync role did not come back up"
 
-# --- 3. Assert the followers notice and recover ---------------------------------
-# Detection: the silence window elapses and an unverifiable broadcast arrives.
+# --- 3. Assert the followers notice the restart --------------------------------
+since_mark() { tail -n +"$(( ${MARK[$1]} + 1 ))" "$RUNDIR/p$1.log"; }
+wait_since_mark() {
+  local pid="$1" pattern="$2" timeout="$3" deadline=$((SECONDS + $3))
+  while (( SECONDS < deadline )); do
+    since_mark "$pid" | grep -q "$pattern" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 DETECT_OK=1
 for pid in 121 122; do
-  if ! wait_for_log "$RUNDIR/p$pid.log" "assuming Sync role restarted" 30; then
-    fail "participant $pid never detected the Sync-role restart"
+  if ! wait_since_mark "$pid" "Security event detected: 0xFE0[EF]" 30; then
+    fail "participant $pid never reported the Sync-role restart (FE0Eh/FE0Fh)"
     DETECT_OK=0
   fi
 done
-add_check "followers detect the Sync restart" "$([[ $DETECT_OK -eq 1 ]] && echo PASS || echo FAIL)"
+add_check "followers report Sync events (FE0Eh/FE0Fh)" "$([[ $DETECT_OK -eq 1 ]] && echo PASS || echo FAIL)"
+
+# --- 4. Sync lost: Security Abort (SPsec302 v1.42 §6.6.1): first timeout -> WARNING, next -> WAITING (up to 50 s) ---
+ABORT_OK=1
+for pid in 121 122; do
+  if ! wait_since_mark "$pid" "State transition: Warning -> Waiting" 80; then
+    fail "participant $pid never returned to Waiting after the Sync loss"
+    ABORT_OK=0
+  fi
+done
+add_check "Sync loss in Warning: Security Abort to Waiting" "$([[ $ABORT_OK -eq 1 ]] && echo PASS || echo FAIL)"
 
 # Recovery: a *new* successful synchronization after the restart, i.e. they
 # re-ran parameter authentication and picked up the new salt.
 RECOVER_OK=1
 for pid in 121 122; do
-  deadline=$((SECONDS + 40))
-  recovered=0
-  while (( SECONDS < deadline )); do
-    if tail -n +"$(( ${MARK[$pid]} + 1 ))" "$RUNDIR/p$pid.log" \
-         | grep -q "Time synchronized successfully"; then
-      recovered=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [[ $recovered -eq 0 ]]; then
+  if ! wait_since_mark "$pid" "Time synchronized successfully" 40; then
     fail "participant $pid never re-synchronized after the Sync restart"
     RECOVER_OK=0
   fi

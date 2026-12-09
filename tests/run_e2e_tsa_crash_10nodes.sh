@@ -11,7 +11,7 @@
 # included within the root folder of this work.
 #
 
-# TSA crash and recovery test at 10-node scale.
+# TSA crash and restart at 10-node scale: clients go SECURE -> WARNING -> WAITING, then re-converge on the fresh csalt.
 # Usage: tests/run_e2e_tsa_crash_10nodes.sh [--duration SECONDS] [--keep]
 
 set -uo pipefail
@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 DURATION=120
 NODES=10
 BASE_ID=110
@@ -101,6 +101,12 @@ sleep "$phase1"
 
 # Phase 2: SIGKILL the TSA
 log "Phase 2: SIGKILL the TSA (PID $TSA_PID)"
+# Remember how far each client log was at the kill, so that the checks below
+# only look at transitions that happened afterwards.
+declare -A LINES_AT_KILL LINES_AT_RESTART
+for pid in "${!CLIENT_PIDS[@]}"; do
+  LINES_AT_KILL[$pid]=$(wc -l < "$RUNDIR/client_${pid}.log")
+done
 kill -9 "$TSA_PID" 2>/dev/null || true
 wait "$TSA_PID" 2>/dev/null || true
 TSA_PID=""
@@ -114,28 +120,45 @@ log "Phase 3: restarting TSA with fresh csalt"
 "$PARTICIPANT_BIN" -s vcan0 -i "vcan1" -p "$BASE_ID" -k "$KEYS_FILE" -t -l info \
   > "$RUNDIR/tsa_restart.log" 2>&1 &
 TSA_PID=$!
+for pid in "${!CLIENT_PIDS[@]}"; do
+  LINES_AT_RESTART[$pid]=$(wc -l < "$RUNDIR/client_${pid}.log")
+done
 
 phase3=$(( DURATION - phase1 - phase2 ))
 log "Phase 3: monitoring re-convergence for ${phase3}s"
 sleep "$phase3"
 
-# Inspect: each client log should show warning -> waiting -> secure
+# Inspect: after the kill every client must leave SECURE (Warning/Waiting),
+# and after the TSA restart every client must return to SECURE.
 ok=1
 for pid in "${!CLIENT_PIDS[@]}"; do
-  log="$RUNDIR/client_${pid}.log"
-  warn_seen=$(grep -c -i "WARNING" "$log" 2>/dev/null || true)
-  wait_seen=$(grep -c -i "WAITING" "$log" 2>/dev/null || true)
-  if (( warn_seen == 0 && wait_seen == 0 )); then
-    log "client $pid: no WARNING/WAITING state observed (may have stayed SECURE if TSA flapped quickly)"
-  else
-    log "client $pid: WARNING=$warn_seen WAITING=$wait_seen"
+  clog="$RUNDIR/client_${pid}.log"
+  if ! kill -0 "${CLIENT_PIDS[$pid]}" 2>/dev/null; then
+    fail "client $pid died during the run"
+  fi
+  left=$(tail -n +"$(( LINES_AT_KILL[$pid] + 1 ))" "$clog" \
+    | grep -c "State transition: Secure -> \(Warning\|Waiting\)" || true)
+  back=$(tail -n +"$(( LINES_AT_RESTART[$pid] + 1 ))" "$clog" \
+    | grep -c "State transition: \(Waiting\|Warning\) -> Secure" || true)
+  log "client $pid: left SECURE after kill=$left, back to SECURE after restart=$back"
+  if (( left == 0 )); then
+    log "FAIL: client $pid did not leave SECURE after the TSA was killed" >&2
+    ok=0
+  fi
+  if (( back == 0 )); then
+    log "FAIL: client $pid did not return to SECURE after the TSA restart" >&2
+    ok=0
   fi
 done
 
-# Check TSA restart log shows fresh csalt
-if ! grep -q -i "csalt" "$RUNDIR/tsa_restart.log" 2>/dev/null; then
-  log "Note: no 'csalt' keyword in TSA restart log (informational)"
+if ! kill -0 "$TSA_PID" 2>/dev/null; then
+  log "FAIL: restarted TSA is not running" >&2
+  ok=0
 fi
 
-log "PASS: 10-node TSA crash + restart cycle completed"
+if (( ok == 0 )); then
+  fail "TSA crash/restart re-convergence not observed (logs: $RUNDIR, use --keep)"
+fi
+
+log "PASS: 10-node TSA crash + restart: all clients left and re-entered SECURE"
 exit 0

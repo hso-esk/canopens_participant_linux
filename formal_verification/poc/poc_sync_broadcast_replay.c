@@ -67,7 +67,7 @@ static void init_node(Participant *p) {
   uint8_t salt[SALT_LEN] = {0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7};
   p->comm_keys.spsec_salt[3] = (SPsecSalt *)malloc(sizeof(SPsecSalt));
   spsecsalt_init(p->comm_keys.spsec_salt[3], salt);
-  uint8_t csalt[4] = {0x11, 0x22, 0x33, 0x44};
+  uint8_t csalt[CSALT_LEN] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
   communication_keys_set_csalt(&p->comm_keys, csalt);
 }
 

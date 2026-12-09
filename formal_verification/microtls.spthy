@@ -12,7 +12,19 @@
 theory microtls
 begin
 
-/* Tamarin model: SPsec microtls. */
+/*
+ * SPsec session key establishment (ClientHello / ServerHello /
+ * ClientFinished / ServerFinished), as implemented in
+ * spsec_participant/session_handshake.c. Client = Configurator,
+ * server = Participant with ID P.
+ *
+ * Finished messages are tag-only AEAD: modeled as mac(k, <nonce, AD>).
+ * Nonce = session counter (XOR of randoms, +1 per message), so the
+ * ClientFinished and ServerFinished nonces differ: '1' and '2' here.
+ * AD layout follows prepare_client_finished_assoc_data /
+ * prepare_server_finished_assoc_data; 'cf'/'sf' stand for the distinct
+ * CAN IDs (and AD lengths) of the two Finished messages.
+ */
 
 functions: hkdf/2, mac/2
 

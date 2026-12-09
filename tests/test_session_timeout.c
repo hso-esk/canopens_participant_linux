@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_session_timeout.c
- * @brief Unit tests for check_session_timeout() function.
- */
+/** @file test_session_timeout.c
+ * @brief Unit tests for check_session_timeout() function. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -57,8 +55,8 @@ int main(void) {
     return 1;
   }
 
-  // Capture current time once for all deterministic timeout tests
-  uint64_t t0 = timer_get_current_time_us(&p.timer);
+  // Session times are platform_monotonic_us() values (register_operations.c)
+  uint64_t t0 = platform_monotonic_us();
 
   // Case 1: Inactive session returns success immediately
   p.session.active = false;
@@ -71,81 +69,108 @@ int main(void) {
           "Case 1: state unchanged (CONFIGURATION)");
   }
 
-  // Case 2: Overall timeout in WAITING resets session
+  // Case 2: Opening session (WAITING) times out: session reset, state kept
   p.session.active = true;
-  p.session.start_time = t0;
-  p.session.timeout_us = 0; // guarantees time_since_start >= 0 >= timeout_us
+  p.session.timeout_us = 0; // any elapsed time exceeds it
   p.session.last_activity = t0;
-  p.session.response_timeout_us = 100000; // 100ms
   p.state_info.state = SPSEC_STATE_WAITING;
   p.state_info.last_event = 0;
   {
     spsec_ret_t ret = check_session_timeout(&p);
     CHECK(ret == SPSEC_ERROR_SESSION_TIMEOUT,
-          "Case 2: overall timeout returns SPSEC_ERROR_SESSION_TIMEOUT");
-    CHECK(p.session.active == false,
-          "Case 2: session.active becomes false");
+          "Case 2: timeout returns SPSEC_ERROR_SESSION_TIMEOUT");
+    CHECK(p.session.active == false, "Case 2: session.active becomes false");
     CHECK(p.state_info.last_event == SPSEC_SESS_TIMEOUT,
           "Case 2: last_event is SPSEC_SESS_TIMEOUT (0x5E04)");
-    CHECK(p.state_info.state == SPSEC_STATE_WAITING,
-          "Case 2: state stays WAITING (no SECURITY_ABORT for WAITING)");
+    CHECK(p.state_info.state == SPSEC_STATE_WAITING, "Case 2: state stays WAITING");
   }
 
-  // Case 3: Overall timeout in CONFIGURATION transitions to WAITING
+  // Case 3: Configuration session times out: leaves CONFIGURATION, key erased
   p.session.active = true;
-  p.session.start_time = t0;
   p.session.timeout_us = 0;
   p.session.last_activity = t0;
-  p.session.response_timeout_us = 100000;
+  memset(p.session.key, 0xAA, sizeof(p.session.key));
   p.state_info.state = SPSEC_STATE_CONFIGURATION;
-  p.timesync.is_synchronized = false;
   p.state_info.last_event = 0;
   {
+    static const uint8_t zero[sizeof(p.session.key)] = {0};
     spsec_ret_t ret = check_session_timeout(&p);
     CHECK(ret == SPSEC_ERROR_SESSION_TIMEOUT,
-          "Case 3: overall timeout returns SPSEC_ERROR_SESSION_TIMEOUT");
-    CHECK(p.session.active == false,
-          "Case 3: session.active becomes false");
+          "Case 3: timeout returns SPSEC_ERROR_SESSION_TIMEOUT");
+    CHECK(p.session.active == false, "Case 3: session.active becomes false");
     CHECK(p.state_info.last_event == SPSEC_SESS_TIMEOUT,
           "Case 3: last_event is SPSEC_SESS_TIMEOUT (0x5E04)");
     CHECK(p.state_info.state == SPSEC_STATE_WAITING,
-          "Case 3: state transitions to WAITING (EXIT_CONFIG due to unsynced)");
+          "Case 3: EXIT_CONFIG -> WAITING");
+    CHECK(memcmp(p.session.key, zero, sizeof(zero)) == 0,
+          "Case 3: session key erased");
   }
 
-  // Case 4: Response timeout in WAITING resets session
+  // Case 4: Recent valid activity keeps a long session alive; the server
+  // never emits the client-side SESS_RESPONSE_TIMEOUT
   p.session.active = true;
-  p.session.start_time = t0;
-  p.session.timeout_us = UINT64_MAX / 2; // large, won't trigger
-  p.session.last_activity = t0;
-  p.session.response_timeout_us = 0; // guarantees time_since_activity >= 0
-  p.state_info.state = SPSEC_STATE_WAITING;
+  p.session.timeout_us = DEFAULT_SESSION_TIMEOUT_US; // 1 s between requests, SPsec302 v1.42 §6.1
+  session_note_activity(&p);
+  p.state_info.state = SPSEC_STATE_CONFIGURATION;
   p.state_info.last_event = 0;
   {
     spsec_ret_t ret = check_session_timeout(&p);
-    CHECK(ret == SPSEC_ERROR_SESSION_TIMEOUT,
-          "Case 4: response timeout returns SPSEC_ERROR_SESSION_TIMEOUT");
-    CHECK(p.session.active == false,
-          "Case 4: session.active becomes false");
-    CHECK(p.state_info.last_event == SPSEC_SESS_RESPONSE_TIMEOUT,
-          "Case 4: last_event is SPSEC_SESS_RESPONSE_TIMEOUT (0x5E03)");
+    CHECK(ret == SPSEC_SUCCESS, "Case 4: active session within the 1 s timeout stays open");
+    CHECK(p.session.active == true, "Case 4: session.active stays true");
+    CHECK(p.state_info.last_event != SPSEC_SESS_RESPONSE_TIMEOUT,
+          "Case 4: no SESS_RESPONSE_TIMEOUT on the server");
   }
 
-  // Case 5: Session within limits remains active
-  p.session.active = true;
-  p.session.start_time = t0;
-  p.session.timeout_us = UINT64_MAX / 2;
-  p.session.last_activity = t0;
-  p.session.response_timeout_us = UINT64_MAX / 2;
-  p.state_info.state = SPSEC_STATE_SECURE;
-  p.state_info.last_event = 0;
+  // Case 4b: a time sync between two session messages (timer jump) does not end the session.
   {
-    spsec_ret_t ret = check_session_timeout(&p);
-    CHECK(ret == SPSEC_SUCCESS,
-          "Case 5: no timeout returns SPSEC_SUCCESS");
-    CHECK(p.session.active == true,
-          "Case 5: session.active stays true");
-    CHECK(p.state_info.state == SPSEC_STATE_SECURE,
-          "Case 5: state unchanged (SECURE)");
+    // backward first: once the timer is synchronized it refuses large backward jumps
+    static const int64_t jumps[] = {-1000000LL, 1000000000000LL};
+    for (size_t i = 0; i < sizeof(jumps) / sizeof(jumps[0]); i++) {
+      p.session.active = true;
+      p.session.timeout_us = DEFAULT_SESSION_TIMEOUT_US;
+      session_note_activity(&p);
+      p.state_info.state = SPSEC_STATE_WAITING;
+      p.state_info.last_event = 0;
+      uint8_t ts[8];
+      timer_get_timestamp(&p.timer, ts);
+      uint64_t ticks = 0;
+      for (int b = 7; b >= 0; b--)
+        ticks = (ticks << 8) | ts[b];
+      ticks = (jumps[i] < 0 && ticks < (uint64_t)-jumps[i]) ? 0 : (uint64_t)((int64_t)ticks + jumps[i]);
+      for (int b = 0; b < 8; b++)
+        ts[b] = (uint8_t)(ticks >> (8 * b));
+      CHECK(timer_set_timestamp(&p.timer, ts) == 0, "Case 4b: timer set to the network time");
+      spsec_ret_t ret = check_session_timeout(&p);
+      CHECK(ret == SPSEC_SUCCESS, "Case 4b: session survives a time synchronization");
+      CHECK(p.session.active == true, "Case 4b: session.active stays true");
+      CHECK(p.state_info.last_event != SPSEC_SESS_TIMEOUT, "Case 4b: no SESS_TIMEOUT");
+    }
+  }
+
+  // The default is 1 s between two Client requests (SPsec302 v1.42 §6.1).
+  CHECK(DEFAULT_SESSION_TIMEOUT_US == 1000000ULL, "default server session timeout is 1 s");
+
+  // Case 5: Counter check accepts only the next shared counter value
+  p.session.cnt = 0x000001FF;
+  {
+    CHECK(session_counter_is_next(&p, 0x00), "Case 5: 0x1FF + 1 -> LSB 0x00 accepted");
+    CHECK(!session_counter_is_next(&p, 0xFF), "Case 5: current value rejected");
+    CHECK(!session_counter_is_next(&p, 0x01), "Case 5: skipped value rejected");
+  }
+
+  // Case 6: Ending the session on an authentication failure
+  p.session.active = true;
+  p.state_info.state = SPSEC_STATE_CONFIGURATION;
+  p.write_accum.active = true;
+  p.write_accum.len = 3;
+  {
+    participant_end_session(&p, SPSEC_SESS_KEY_AUTH_FAILURE);
+    CHECK(p.session.active == false, "Case 6: session ended");
+    CHECK(p.state_info.last_event == SPSEC_SESS_KEY_AUTH_FAILURE,
+          "Case 6: SESS_KEY_AUTH_FAILURE (0x5E05) recorded");
+    CHECK(p.state_info.state == SPSEC_STATE_WAITING, "Case 6: left CONFIGURATION");
+    CHECK(p.write_accum.active == false && p.write_accum.len == 0,
+          "Case 6: partial register write dropped");
   }
 
   destroy_test_participant(&p);

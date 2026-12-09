@@ -12,7 +12,19 @@
 theory config_session
 begin
 
-/* Tamarin model: SPsec config session. */
+/*
+ * Configuration-session commands after the handshake: register read (initiate
+ * + segment), and SessionTerminate. Sources: configuration_loop.c,
+ * register_read_init.c, register_read_segment.c, session_handshake.c
+ * (participant_process_session_terminate).
+ *
+ * The session key k is a fresh secret shared by client (Configurator) and
+ * server (Participant); this abstracts the handshake proven in microtls.spthy.
+ * Each command carries a counter nonce (session.cnt, +1 per message). The
+ * counter's replay defence is modeled as accept-once per (k, nonce), matching
+ * key_hierarchy.spthy. Register reads of write-only key material return only
+ * the key ID, never the key: modeled by never sending the key on the read path.
+ */
 
 functions: aead/4, adec/4, mac/2
 equations: adec(aead(k, n, m, a), k, n, a) = m

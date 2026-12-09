@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_internal_events.c
- * @brief Unit tests for internal event reporting functions.
- */
+/** @file test_internal_events.c
+ * @brief Unit tests for internal event reporting functions. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -48,9 +46,7 @@ static void destroy_test_participant(Participant *p_ptr) {
   timer_destroy(&p_ptr->timer);
 }
 
-/**
- * @brief Helper to clean up all allocated keys and salts in the participant.
- */
+/** Frees all keys and salts allocated in the participant. */
 static void cleanup_participant_keys(Participant *p_ptr) {
   for (int i = 0; i < 4; i++) {
     if (p_ptr->comm_keys.spsec_keys[i] != NULL) {
@@ -82,9 +78,7 @@ int main(void) {
     return 1;
   }
 
-  // ============================================================
   // Test participant_report_internal_event()
-  // ============================================================
   printf("Testing participant_report_internal_event()...\n");
 
   // Case 1: NULL participant -> -1 (REAL BEHAVIORAL CHECK: NULL-safety)
@@ -101,9 +95,7 @@ int main(void) {
     CHECK(ret == -1 || ret == 0, "Case 2: Valid participant does not crash/hang");
   }
 
-  // ============================================================
   // Test participant_report_register_change()
-  // ============================================================
   printf("Testing participant_report_register_change()...\n");
 
   // Case 3: NULL participant -> -1 (REAL BEHAVIORAL CHECK: NULL-safety)
@@ -189,9 +181,7 @@ int main(void) {
     CHECK(ret == 0, "Case 11: default register (0xEE) returns 0 immediately (early return)");
   }
 
-  // ============================================================
   // Test participant_report_state_transition()
-  // ============================================================
   printf("Testing participant_report_state_transition()...\n");
 
   // Case 12: NULL participant -> -1 (REAL BEHAVIORAL CHECK: NULL-safety)
@@ -221,9 +211,7 @@ int main(void) {
     CHECK(ret == 0, "Case 15: SECURE->SECURE returns 0 (only STATUS reported)");
   }
 
-  // ============================================================
   // Test participant_report_security_event()
-  // ============================================================
   printf("Testing participant_report_security_event()...\n");
 
   // Case 16: NULL participant -> -1 (REAL BEHAVIORAL CHECK: NULL-safety)

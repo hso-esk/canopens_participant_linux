@@ -9,21 +9,15 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_participant_keys_ts.c
- * @brief Unit tests for get_required_ts_parts() in participant_keys.c
- */
+/** @file test_participant_keys_ts.c
+ * @brief Even/odd Communication Key schedule (SPsec302 v1.44 §4.5), incl. the wrap below the first epoch. */
 
+#include "participant_keys.h"
 #include "spsec_common.h"
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-
-/* Forward declaration of function under test */
-unsigned char get_required_ts_parts(const uint8_t timestamp_le8[8],
-                                    uint8_t even_ts_part[5],
-                                    uint8_t odd_ts_part[5], bool *use_odd_now);
 
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                       \
@@ -34,85 +28,70 @@ static int g_failures = 0;
     }                                                                          \
   } while (0)
 
-/**
- * @brief Convert a 64-bit value to 8-byte little-endian array.
- */
-static void ts_to_le8(uint64_t v, uint8_t out_ptr[8]) {
-  for (int i = 0; i < 8; ++i)
-    out_ptr[i] = (uint8_t)((v >> (8 * i)) & 0xFF);
+#define EPOCH(e) ((uint64_t)(e) << 24)
+#define HALF (1ULL << 23)
+#define LAST_EPOCH ((1ULL << 40) - 1ULL)
+
+static void expect(uint64_t t, uint64_t even_src, uint64_t odd_src, bool odd,
+                   const char *msg) {
+  uint64_t e = 0, o = 0;
+  bool use_odd = !odd;
+  comm_key_source_epochs(t, &e, &o, &use_odd);
+  if (e != even_src || o != odd_src || use_odd != odd) {
+    fprintf(stderr, "  %s: got even=%llu odd=%llu use_odd=%d\n", msg,
+            (unsigned long long)e, (unsigned long long)o, use_odd);
+    g_failures++;
+  }
 }
 
 int main(void) {
   configure_logging("CRITICAL");
 
-  // ============================================================
-  // Case 1: T=0 (before first transition) - early return
-  // ============================================================
-  printf("Testing Case 1: T=0 (before first transition)...\n");
-  {
-    uint8_t timestamp[8] = {0};
-    uint8_t even_ts_part[5] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA};
-    uint8_t odd_ts_part[5] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA};
-    bool use_odd_now = false;
+  // Epoch 4 (even key current, derived at the transition in epoch 3).
+  // First half: the odd key of epoch 3 (from epoch 2) is still held.
+  expect(EPOCH(4) + 5, 3, 2, false, "epoch 4, first half");
+  // Second half: the transition in epoch 4 (bit 24 = 0) has produced the
+  // odd key for epoch 5.
+  expect(EPOCH(4) + HALF, 3, 4, false, "epoch 4, second half");
+  // Epoch 5: odd key current (from epoch 4), even key of epoch 4 held.
+  expect(EPOCH(5), 3, 4, true, "epoch 5, first half");
+  // Epoch 5 second half: transition with bit 24 = 1 gives the even key for 6.
+  expect(EPOCH(5) + HALF + 1, 5, 4, true, "epoch 5, second half");
 
-    unsigned char rc = get_required_ts_parts(timestamp, even_ts_part, odd_ts_part, &use_odd_now);
-
-    CHECK(rc == 255, "Case 1: return value is 255 (unsigned char)-1");
-    CHECK(memcmp(even_ts_part, (uint8_t[5]){0xAA, 0xAA, 0xAA, 0xAA, 0xAA}, 5) == 0,
-          "Case 1: even_ts_part unchanged (0xAA sentinel)");
-    CHECK(memcmp(odd_ts_part, (uint8_t[5]){0xAA, 0xAA, 0xAA, 0xAA, 0xAA}, 5) == 0,
-          "Case 1: odd_ts_part unchanged (0xAA sentinel)");
-    CHECK(use_odd_now == false, "Case 1: use_odd_now remains false");
+  // Polarity (302 §4.5): a key derived at a transition with bit 24 = 0 is
+  // the odd key, with bit 24 = 1 the even key.
+  for (uint64_t src = 10; src < 14; src++) {
+    uint64_t e, o;
+    bool use_odd;
+    comm_key_source_epochs(EPOCH(src) + HALF, &e, &o, &use_odd);
+    bool odd_from_src = (o == src);
+    bool even_from_src = (e == src);
+    CHECK(odd_from_src == ((src & 1) == 0), "bit 24 = 0 at the transition yields the odd key");
+    CHECK(even_from_src == ((src & 1) == 1), "bit 24 = 1 at the transition yields the even key");
   }
 
-  // ============================================================
-  // Case 2: T = 0x800000 (BIT23, even/last transition boundary)
-  // ============================================================
-  printf("Testing Case 2: T=0x800000 (BIT23 boundary)...\n");
+// Sync role starting at 1 (302 §2.11.1): epochs before 0 wrap modulo 2^40.
+  expect(1, LAST_EPOCH, LAST_EPOCH - 1, false, "timestamp 1 (first commissioning)");
+  expect(HALF, LAST_EPOCH, 0, false, "epoch 0, second half");
+  expect(EPOCH(1), LAST_EPOCH, 0, true, "epoch 1, first half");
+
+  // Both keys change only at bit-23 transitions.
   {
-    uint8_t timestamp[8];
-    ts_to_le8(0x800000ULL, timestamp);  // {0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00}
-    uint8_t even_ts_part[5] = {0};
-    uint8_t odd_ts_part[5] = {0};
-    bool use_odd_now = false;
-
-    unsigned char rc = get_required_ts_parts(timestamp, even_ts_part, odd_ts_part, &use_odd_now);
-
-    CHECK(rc == 0, "Case 2: return value is 0");
-
-    uint8_t expected_even[5] = {0x00, 0x00, 0x80, 0x00, 0x00};
-    uint8_t expected_odd[5] = {0x00, 0x00, 0x80, 0x01, 0x00};
-
-    CHECK(memcmp(even_ts_part, expected_even, 5) == 0,
-          "Case 2: even_ts_part matches {0x00, 0x00, 0x80, 0x00, 0x00}");
-    CHECK(memcmp(odd_ts_part, expected_odd, 5) == 0,
-          "Case 2: odd_ts_part matches {0x00, 0x00, 0x80, 0x01, 0x00}");
-    CHECK(use_odd_now == false, "Case 2: use_odd_now is false");
+    uint64_t e1, o1, e2, o2;
+    bool u;
+    comm_key_source_epochs(EPOCH(7) + HALF, &e1, &o1, &u);
+    comm_key_source_epochs(EPOCH(8) + HALF - 1, &e2, &o2, &u);
+    CHECK(e1 == e2 && o1 == o2, "no key change between two bit-23 transitions");
   }
 
-  // ============================================================
-  // Case 3: T = 0x1800000 (next window, odd branch)
-  // ============================================================
-  printf("Testing Case 3: T=0x1800000 (next window, odd branch)...\n");
+  // Salt layout (Fig. 3): bytes 0..4 = epoch (LE), bytes 5..11 = csalt[0..6].
   {
-    uint8_t timestamp[8];
-    ts_to_le8(0x1800000ULL, timestamp);  // {0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00}
-    uint8_t even_ts_part[5] = {0};
-    uint8_t odd_ts_part[5] = {0};
-    bool use_odd_now = false;
-
-    unsigned char rc = get_required_ts_parts(timestamp, even_ts_part, odd_ts_part, &use_odd_now);
-
-    CHECK(rc == 0, "Case 3: return value is 0");
-
-    uint8_t expected_even[5] = {0x00, 0x00, 0x80, 0x02, 0x00};
-    uint8_t expected_odd[5] = {0x00, 0x00, 0x80, 0x01, 0x00};
-
-    CHECK(memcmp(even_ts_part, expected_even, 5) == 0,
-          "Case 3: even_ts_part matches {0x00, 0x00, 0x80, 0x02, 0x00}");
-    CHECK(memcmp(odd_ts_part, expected_odd, 5) == 0,
-          "Case 3: odd_ts_part matches {0x00, 0x00, 0x80, 0x01, 0x00}");
-    CHECK(use_odd_now == true, "Case 3: use_odd_now is true");
+    const uint8_t csalt[CSALT_LEN] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    uint8_t salt[COMM_KEY_SALT_LEN];
+    comm_key_salt(0x0102030405ULL, csalt, salt);
+    const uint8_t want[COMM_KEY_SALT_LEN] = {0x05, 0x04, 0x03, 0x02, 0x01, 0x11,
+                                             0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+    CHECK(memcmp(salt, want, sizeof(want)) == 0, "96-bit salt = epoch[40] || csalt[55..0]");
   }
 
   if (g_failures) {

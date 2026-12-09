@@ -11,17 +11,16 @@
 # included within the root folder of this work.
 #
 
-# End-to-end test for discovery and key ladder onboarding.
+# Automatic discovery: scan for unprovisioned devices (Zero Key), skip provisioned ones, provision the rest.
 # Usage: tests/run_e2e_provision_discovered.sh [--keep] [--log-level LEVEL]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_CLI="$REPO_ROOT/canopens_configurator_python/spsec_cli.py"
-CONFIGURATOR_SRC="$REPO_ROOT/canopens_configurator_python/src"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+CONFIGURATOR_CLI="$CONFIGURATOR_DIR/spsec_cli.py"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 
 KEEP=0
 LOG_LEVEL="info"
@@ -85,16 +84,18 @@ if ! ip link show vcan0 &>/dev/null || ! ip link show vcan1 &>/dev/null \
   "$REPO_ROOT/setup_vcan.sh" || { echo "[provdisc] vcan setup failed" >&2; exit 1; }
 fi
 [[ -x "$PARTICIPANT_BIN" ]] || { echo "[provdisc] $PARTICIPANT_BIN not found; build first" >&2; exit 1; }
-[[ -f "$CONFIGURATOR_CLI" ]] || { echo "[provdisc] configurator submodule missing" >&2; exit 1; }
+[[ -f "$CONFIGURATOR_CLI" ]] || { echo "[provdisc] configurator missing: $CONFIGURATOR_CLI" >&2; exit 1; }
 python3 -c "import can, Crypto" 2>/dev/null || {
   echo "[provdisc] Python configurator deps missing" >&2; exit 1; }
-# Match on /proc/PID/exe to avoid comm truncation false negatives.
+# Match on /proc/PID/exe, not name or command line: pgrep -f matches shells mentioning the binary,
+# pgrep -x never matches (comm is truncated to 15 chars).
 stale_participants() {
   local target p exe
   target="$(readlink -f "$PARTICIPANT_BIN" 2>/dev/null)" || return 0
   [ -n "$target" ] || return 0
   for p in /proc/[0-9]*; do
-    # Strip deleted suffix to detect stale processes holding old inodes.
+    # A participant started before a rebuild keeps the OLD inode, so its exe link ends in " (deleted)";
+    # strip that suffix or stale processes survive a rebuild and poison the bus.
     exe="$(readlink "$p/exe" 2>/dev/null)"
     exe="${exe% (deleted)}"
     if [ "$exe" = "$target" ]; then

@@ -11,18 +11,16 @@
 # included within the root folder of this work.
 #
 
-# End-to-end test for multi-participant GUI operations and provisioning.
+# GUI end-to-end test: discovery, key provisioning, time sync, bidirectional data plane, factory reset of PID 120 (TSA).
 # Usage: tests/run_e2e_gui.sh [--keep] [--log-level LEVEL] [--visible] [--keys FILE]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_DIR="$REPO_ROOT/canopens_configurator_python"
-CONFIGURATOR_SRC="$CONFIGURATOR_DIR/src"
-CONFIGURATOR_TESTS="$CONFIGURATOR_DIR/tests"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+LIVE_TESTS="$E2E_LINUX_DIR/live"   # the live GUI test
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 
 KEEP=0
 LOG_LEVEL="info"
@@ -143,7 +141,9 @@ add_check "participants startup and main loop initialization" "$([[ $OVERALL_RC 
 log "executing live GUI test (discovery, provision, timesync, bidirectional data, reset)"
 GUI_OUTPUT="$RUNDIR/gui_test.log"
 
-PYTHONPATH="$CONFIGURATOR_SRC:$CONFIGURATOR_TESTS" \
+PYTHONPATH="$CONFIGURATOR_SRC" \
+PARTICIPANT_SRC="$REPO_ROOT" \
+SPSEC_BUILD_DIR="$BUILD_DIR" \
 SPSEC_LIVE_KEYS="$KEYS_FILE" \
 SPSEC_LIVE_PIDS="$PID1,$PID2" \
 SPSEC_LIVE_IFACE="vcan0" \
@@ -151,7 +151,7 @@ SPSEC_LIVE_RUNDIR="$RUNDIR" \
 SPSEC_LIVE_INSEC_120="vcan1" \
 SPSEC_LIVE_INSEC_121="vcan2" \
 GUI_VISIBLE="$GUI_VISIBLE" \
-$XVFB_CMD python3 -m unittest discover -s "$CONFIGURATOR_TESTS" -p "test_gui_e2e_live.py" -v \
+$XVFB_CMD python3 -m unittest discover -s "$LIVE_TESTS" -p "test_gui_e2e_live.py" -v \
   > "$GUI_OUTPUT" 2>&1
 GUI_RC=$?
 

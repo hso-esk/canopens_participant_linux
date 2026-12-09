@@ -11,7 +11,7 @@
 # included within the root folder of this work.
 #
 
-# Interoperability test between wolfSSL and mbedTLS participant builds.
+# Interop test: one wolfSSL and one mbedTLS participant (build/, build_mbedtls/) exchange secure process data.
 # Usage: tests/run_e2e_backend_interop.sh [--keep] [--duration SECONDS]
 
 set -uo pipefail
@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WOLFSSL_DIR="${SPSEC_WOLFSSL_DIR:-$REPO_ROOT/build}"
 MBEDTLS_DIR="${SPSEC_MBEDTLS_DIR:-$REPO_ROOT/build_mbedtls}"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 DURATION=10
 KEEP=0
 
@@ -101,11 +101,28 @@ if ! kill -0 "$MBED_PID" 2>/dev/null; then
 fi
 
 # Check for any cross-backend errors in logs
-wolf_errs=$(grep -c -i "tag verification failed\|Invalid authentication" "$RUNDIR/wolfssl.log" 2>/dev/null || true)
-mbed_errs=$(grep -c -i "tag verification failed\|Invalid authentication" "$RUNDIR/mbedtls.log" 2>/dev/null || true)
+ERR_RE="tag verification failed\|Invalid authentication\|Failed to process secure message\|Security event detected"
+wolf_errs=$(grep -c -i "$ERR_RE" "$RUNDIR/wolfssl.log" 2>/dev/null || true)
+mbed_errs=$(grep -c -i "$ERR_RE" "$RUNDIR/mbedtls.log" 2>/dev/null || true)
 log "wolfSSL auth errors: $wolf_errs   mbedTLS auth errors: $mbed_errs"
+(( wolf_errs == 0 )) || fail "wolfSSL participant rejected frames from the mbedTLS participant ($wolf_errs errors)"
+(( mbed_errs == 0 )) || fail "mbedTLS participant rejected frames from the wolfSSL participant ($mbed_errs errors)"
+
+# Both must have reached SECURE (time sync between the backends worked) ...
+for who in wolfssl mbedtls; do
+  grep -q "State transition: Waiting -> Secure" "$RUNDIR/$who.log" \
+    || fail "$who participant never reached SECURE"
+done
+# ... and, when the run is long enough for a heartbeat round, each side must have
+# verified the other backend's secured heartbeat.
+if (( DURATION >= 12 )); then
+  for who in wolfssl mbedtls; do
+    grep -q "Received Secure Heartbeat Broadcast" "$RUNDIR/$who.log" \
+      || fail "$who participant received no secure heartbeat from the other backend"
+  done
+fi
 
 if (( OVERALL_RC == 0 )); then
-  log "PASS: heterogeneous backend participants coexisted"
+  log "PASS: heterogeneous backend participants reached SECURE without authentication errors"
 fi
 exit $OVERALL_RC

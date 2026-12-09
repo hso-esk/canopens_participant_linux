@@ -63,8 +63,8 @@ else
 fi
 CBMC=${CBMC:-cbmc}
 if command -v "$CBMC" >/dev/null; then
-  echo "== cbmc/parse_frame_harness.c"
-  out=$(cd .. && "$CBMC" formal_verification/cbmc/parse_frame_harness.c \
+  echo "== cbmc/parse_frame_proof.c"
+  out=$(cd .. && "$CBMC" formal_verification/cbmc/parse_frame_proof.c \
     spsec_can_protocol/spsec_protocol_can.c spsec_can_protocol/protocol_handshake.c \
     spsec_can_protocol/protocol_register.c spsec_can_protocol/protocol_session.c \
     common/messages_core.c common/messages_handshake.c common/messages_register.c \
@@ -75,13 +75,13 @@ if command -v "$CBMC" >/dev/null; then
   grep -E '^\*\* [0-9]+ of|^VERIFICATION' <<<"$out"
   grep -q '^VERIFICATION SUCCESSFUL' <<<"$out" || fail=1
 
-  echo "== cbmc/code_update_guard_harness.c"
-  out=$("$CBMC" cbmc/code_update_guard_harness.c \
+  echo "== cbmc/code_update_guard_proof.c"
+  out=$("$CBMC" cbmc/code_update_guard_proof.c \
     --bounds-check --pointer-check --unwind 300 --unwinding-assertions 2>&1)
   grep -E '^\*\* [0-9]+ of|^VERIFICATION' <<<"$out"
   grep -q '^VERIFICATION SUCCESSFUL' <<<"$out" || fail=1
 else
-  echo "== cbmc: not found (skipping CBMC harnesses)"
+  echo "== cbmc: not found (skipping CBMC proofs)"
 fi
 
 exit $fail

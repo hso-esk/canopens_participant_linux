@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_nvol_corruption.c
- * @brief Tests handling of corrupted and truncated NVOL storage files.
- */
+/** @file test_nvol_corruption.c
+ * @brief Tests handling of corrupted and truncated NVOL storage files. */
 
 #include "platform_nvol_storage.h"
 #include "spsec_common.h"

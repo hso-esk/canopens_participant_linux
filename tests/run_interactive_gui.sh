@@ -11,17 +11,15 @@
 # included within the root folder of this work.
 #
 
-# Interactive step-by-step multi-participant GUI demonstration.
+# Interactive step-by-step GUI demo (PID 120 TSA, 121 client): discovery, provisioning, sync, data plane, factory reset.
 # Usage: tests/run_interactive_gui.sh [--auto] [--keep] [--log-level LEVEL] [--keys FILE]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_DIR="$REPO_ROOT/canopens_configurator_python"
-CONFIGURATOR_SRC="$CONFIGURATOR_DIR/src"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 
 KEEP=0
 AUTO_FLAG=""
@@ -42,7 +40,7 @@ while [[ $# -gt 0 ]]; do
       echo "  --auto            Start with auto-advance enabled (3s delay between stages)"
       echo "  --keep            Keep participant processes running after GUI exits"
       echo "  --log-level LVL   Participant logging level (debug, info, warn, error)"
-      echo "  --keys FILE       Path to keys file (default: example_keys_short_salt.txt)"
+      echo "  --keys FILE       Path to keys file (default: example_keys.txt)"
       exit 0
       ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -142,7 +140,7 @@ log "participants PID $PID1 and PID $PID2 are running on vcan0."
 export DISPLAY="${DISPLAY:-:1}"
 log "opening interactive GUI on DISPLAY=$DISPLAY..."
 
-PYTHONPATH="$CONFIGURATOR_SRC" python3 -m spsec_configurator.gui.interactive_runner \
+PARTICIPANT_SRC="$REPO_ROOT" SPSEC_BUILD_DIR="$BUILD_DIR" PYTHONPATH="$CONFIGURATOR_SRC" python3 -m spsec_configurator.gui.interactive_runner \
   --interface vcan0 \
   --keys "$KEYS_FILE" \
   --pids "$PID1,$PID2" \

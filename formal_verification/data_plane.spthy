@@ -12,7 +12,14 @@
 theory data_plane
 begin
 
-/* Tamarin model: SPsec data plane. */
+/*
+ * SPsec data plane (group communication), abstracted from
+ * spsec_participant/participant_keys.c (communication_keys_update) and
+ * session_appdata.c / session_crypto.c.
+ *
+ *   Communication Key  ck(e) = hkdf(seed, <transition_ts(e), csalt>)
+ *   frame              canid, ts, aead(ck(e), <ts, canid, ksalt>, m, <canid, len>)
+ */
 
 functions: hkdf/2, aead/4, adec/4
 

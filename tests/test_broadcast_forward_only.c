@@ -9,7 +9,8 @@
  * included within the root folder of this work.
  */
 
-/* Pins forward-only broadcast adoption to prevent replay of older timestamps. */
+/** @file test_broadcast_forward_only.c
+ * @brief Forward-only broadcast adoption: replayed or lower timestamps are dropped, also after a re-sync. */
 
 #include "../spsec_participant/session_loops_internal.h"
 #include "crypto.h"
@@ -35,7 +36,7 @@ static int g_failures = 0;
   } while (0)
 
 #define TEST_PID 7
-#define SYNC_BROADCAST_ADDR (0x02210000u | ((uint32_t)CPMT_SYNC << 8))
+#define SYNC_BROADCAST_ADDR SPSEC_SYNC_BROADCAST_ID
 
 static void init_test_participant(Participant *p_ptr) {
   memset(p_ptr, 0, sizeof(*p_ptr));
@@ -56,7 +57,7 @@ static void init_test_participant(Participant *p_ptr) {
   p_ptr->comm_keys.spsec_salt[3] = (SPsecSalt *)malloc(sizeof(SPsecSalt));
   spsecsalt_init(p_ptr->comm_keys.spsec_salt[3], salt);
 
-  uint8_t csalt[4] = {0x11, 0x22, 0x33, 0x44};
+  uint8_t csalt[CSALT_LEN] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
   communication_keys_set_csalt(&p_ptr->comm_keys, csalt);
 }
 
@@ -66,7 +67,8 @@ static void teardown_test_participant(Participant *p_ptr) {
   timer_destroy(&p_ptr->timer);
 }
 
-/* Build encrypted Sync Time Broadcast with given timestamp and wire nonce. */
+/** Builds a valid encrypted Sync Time Broadcast with plaintext timestamp content_ts and 12-bit wire
+ * nonce nonce_ts. */
 static SPsecSyncTimeBroadcastMessage *
 make_broadcast(Participant *p_ptr, uint64_t nonce_ts, uint64_t content_ts,
                uint8_t *key_ptr) {
@@ -172,20 +174,29 @@ int main(void) {
   CHECK(bytes_to_u64_le(got) == ts2, "timer unchanged after equal-ts replay");
   spsecsynctimebroadcast_free(m4);
 
-  /* --- Case 5: reset watermark (simulates Parameter Authentication) --- */
-  p.timesync.broadcast_high_watermark = 0;
-  /* Now ts1+50 (lower than old watermark) should be accepted. */
-  uint64_t ts_after_reset = ts1 + 50;
-  SPsecSyncTimeBroadcastMessage *m5 =
-      make_broadcast(&p, ts2, ts_after_reset, key_ptr);
-  CHECK(participant_handle_timesync_broadcast(&p, m5) == 0,
-        "broadcast accepted after watermark reset");
+  /* --- Case 5: re-sync to an older time (Parameter Authentication adopted ts_pa, see test_timesync_auth.c) --- */
+  uint64_t ts_pa = ts1 + 50;
+  uint8_t ts_pa_le[8];
+  u64_to_bytes_le(ts_pa, ts_pa_le);
+  timer_set_timestamp(&p.timer, ts_pa_le);
+  p.timesync.broadcast_high_watermark = ts_pa;
+  /* A recorded broadcast older than the adopted time is a replay and is dropped. */
+  SPsecSyncTimeBroadcastMessage *m5 = make_broadcast(&p, ts_pa, ts1, key_ptr);
+  participant_handle_timesync_broadcast(&p, m5);
   timer_get_timestamp(&p.timer, got);
-  CHECK(bytes_to_u64_le(got) == ts_after_reset,
-        "timer set to ts_after_reset");
-  CHECK(p.timesync.broadcast_high_watermark == ts_after_reset,
-        "watermark updated to ts_after_reset");
+  CHECK(bytes_to_u64_le(got) >= ts_pa, "replay older than the re-sync time dropped");
+  CHECK(p.timesync.broadcast_high_watermark == ts_pa, "watermark unchanged after replay");
   spsecsynctimebroadcast_free(m5);
+
+  /* --- Case 6: the next broadcast after the re-sync is applied --- */
+  uint64_t ts_next = ts_pa + 30;
+  SPsecSyncTimeBroadcastMessage *m6 = make_broadcast(&p, ts_pa, ts_next, key_ptr);
+  CHECK(participant_handle_timesync_broadcast(&p, m6) == 0,
+        "broadcast after the re-sync accepted");
+  timer_get_timestamp(&p.timer, got);
+  CHECK(bytes_to_u64_le(got) == ts_next, "timer set to ts_next");
+  CHECK(p.timesync.broadcast_high_watermark == ts_next, "watermark updated to ts_next");
+  spsecsynctimebroadcast_free(m6);
 
   teardown_test_participant(&p);
 

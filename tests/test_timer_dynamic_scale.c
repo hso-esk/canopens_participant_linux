@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_timer_dynamic_scale.c
- * @brief Tests timer monotonicity and continuity when dynamically changing tick resolution.
- */
+/** @file test_timer_dynamic_scale.c
+ * @brief Tests timer monotonicity and continuity when dynamically changing tick resolution. */
 
 #define _DEFAULT_SOURCE
 #define _GNU_SOURCE

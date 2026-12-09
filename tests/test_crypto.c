@@ -9,15 +9,14 @@
  * included within the root folder of this work.
  */
 
-// Known-answer tests for whichever crypto backend the build selected
-// AEAD round-trip and tamper rejection tests for active crypto backend.
+// Known-answer tests per crypto backend (SPSEC_CRYPTO_BACKEND) so mbedTLS and wolfSSL cannot diverge:
+// AEAD round-trip, tamper rejection, constant-time compare.
 
 #include "crypto.h"
 #include "keys.h"
 #include "messages.h" /* AUTH_TAG_SIZE */
 #include "spsec_common.h"
 
-#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,14 +33,19 @@ static int g_failures = 0;
 static void set_ctx(CryptoHandler *h_ptr, uint8_t *key_ptr, uint8_t *nonce_ptr) {
   spsec_ret_t r =
       crypto_handler_set_context(h_ptr, key_ptr, nonce_ptr, REQUIRED_NONCE_LEN, AUTH_TAG_SIZE);
-  (void)r;
-  assert(r == SPSEC_SUCCESS);
+  CHECK(r == SPSEC_SUCCESS, "set_context");
 }
 
+/* required: every backend must provide this algorithm (AES-GCM); an optional one may be missing */
 static void test_algorithm(CryptoHandler *h_ptr, CryptoAlgorithm algo,
-                           const char *name_ptr) {
+                           const char *name_ptr, int required) {
   if (crypto_handler_select_algorithm(h_ptr, algo) != SPSEC_SUCCESS) {
-    printf("  skip %s (unsupported by this backend)\n", name_ptr);
+    if (required) {
+      fprintf(stderr, "  FAIL: required algorithm %s not available\n", name_ptr);
+      g_failures++;
+    } else {
+      printf("  skip %s (unsupported by this backend)\n", name_ptr);
+    }
     return;
   }
   printf("  algo %s\n", name_ptr);
@@ -141,9 +145,9 @@ int main(void) {
   const CryptoBackend *backend_ptr = crypto_handler_get_backend(&handler);
   printf("Crypto backend: %s\n", backend_ptr ? backend_ptr->name : "(unknown)");
 
-  test_algorithm(&handler, CRYPTO_ALGO_AES_GCM, "AES-GCM");
-  test_algorithm(&handler, CRYPTO_ALGO_CHACHA20_POLY1305, "ChaCha20-Poly1305");
-  test_algorithm(&handler, CRYPTO_ALGO_ASCON128, "Ascon-AEAD128");
+  test_algorithm(&handler, CRYPTO_ALGO_AES_GCM, "AES-GCM", 1);
+  test_algorithm(&handler, CRYPTO_ALGO_CHACHA20_POLY1305, "ChaCha20-Poly1305", 0);
+  test_algorithm(&handler, CRYPTO_ALGO_ASCON128, "Ascon-AEAD128", 0);
   test_ct_memcmp();
 
   crypto_handler_destroy(&handler);

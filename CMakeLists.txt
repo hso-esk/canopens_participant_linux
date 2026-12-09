@@ -104,6 +104,19 @@ if(SPSEC_LOG_SECRETS)
 else()
     message(STATUS "Secret logging: DISABLED (production safe)")
 endif()
+# Log tags (common/docs/LOG_TAGS.md): message id and arguments instead of the text, decoded on
+# the PC by common/tools/log_decode.py. OFF (default): full-text logs as before.
+option(SPSEC_LOG_TAGS "Log messages as tags, decoded by common/tools/log_decode.py" OFF)
+if(SPSEC_LOG_TAGS)
+    add_compile_definitions(SPSEC_LOG_TAGS=1)
+endif()
+
+# libFuzzer targets (clang): -DCMAKE_C_COMPILER=clang -DSPSEC_FUZZ=ON
+option(SPSEC_FUZZ "Build libFuzzer targets (needs clang)" OFF)
+if(SPSEC_FUZZ)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined")
+endif()
 
 # Sanitizer support (Linux only)
 if(spsec_platform_lower STREQUAL "linux")
@@ -146,20 +159,13 @@ endif()
 # Generate compile_commands.json for clang-tidy and other tools
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Salt length selection (common/include/keys.h)
-# ─────────────────────────────────────────────────────────────────────────────
-set(SPSEC_SALT_LEN "8" CACHE STRING "Pre-shared salt length in bytes (8|12)")
-set_property(CACHE SPSEC_SALT_LEN PROPERTY STRINGS "8" "12")
-if(NOT SPSEC_SALT_LEN MATCHES "^(8|12)$")
-    message(FATAL_ERROR "Unsupported SPSEC_SALT_LEN: ${SPSEC_SALT_LEN} (use 8 or 12)")
+# Salt length is fixed at 16 bytes (128 bit) by SPsec302 v1.44 §2.5 (common/include/keys.h).
+if(DEFINED SPSEC_SALT_LEN)
+    message(WARNING "SPSEC_SALT_LEN is obsolete: the salt is fixed at 16 bytes")
+    unset(SPSEC_SALT_LEN CACHE)
 endif()
-add_compile_definitions(SALT_LEN=${SPSEC_SALT_LEN})
-message(STATUS "Salt length: ${SPSEC_SALT_LEN} bytes")
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Crypto backend selection
-# ─────────────────────────────────────────────────────────────────────────────
 set(SPSEC_CRYPTO_BACKEND "wolfssl" CACHE STRING "Crypto backend to use (mbedtls|wolfssl)")
 set_property(CACHE SPSEC_CRYPTO_BACKEND PROPERTY STRINGS "mbedtls" "wolfssl")
 
@@ -181,9 +187,10 @@ function(spsec_require_submodule _dir)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_dir}/CMakeLists.txt")
         message(FATAL_ERROR
             "Submodule '${_dir}' is missing or empty.\n"
-            "This repository vendors its crypto backend as a git submodule. Run:\n"
-            "    git submodule update --init --recursive\n"
-            "and re-run cmake. (Selected backend: ${SPSEC_CRYPTO_BACKEND})")
+            "This repository vendors its crypto backend as a git submodule. Initialise just that one (not --recursive:\n"
+            "the nested submodules are not needed):\n"
+            "    git submodule update --init ${_dir}\n"
+            "and re-run cmake. (Selected backend: ${SPSEC_CRYPTO_BACKEND}; -DSPSEC_CRYPTO_BACKEND=mbedtls needs only external/mbedtls)")
     endif()
 endfunction()
 
@@ -251,118 +258,35 @@ endif()
 
 message(STATUS "Configuring crypto backend: ${spsec_crypto_backend_lower}")
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Include directories
-# ─────────────────────────────────────────────────────────────────────────────
 if(SPSEC_ENABLE_MBEDTLS)
     include_directories(${CMAKE_SOURCE_DIR}/external/mbedtls/include)
 endif()
 if(SPSEC_ENABLE_WOLFSSL)
     include_directories(${CMAKE_SOURCE_DIR}/external/wolfssl)
 endif()
-# Include directories
-include_directories(${CMAKE_SOURCE_DIR}/common/hal/include)
-include_directories(${CMAKE_SOURCE_DIR}/common/include)
-include_directories(${CMAKE_SOURCE_DIR}/platform)
-include_directories(${CMAKE_SOURCE_DIR}/spsec_participant/include)
-include_directories(${CMAKE_SOURCE_DIR}/spsec_can_protocol/include)
+# Sources and include directories come from each subrepository's
+# sources.cmake, so every target (Linux, LPC55S16) builds the same lists.
+set(SPSEC_CAN_PORT linux)
+set(SPSEC_COMMON_DIR ${CMAKE_SOURCE_DIR}/common)
+set(SPSEC_PLATFORM_DIR ${CMAKE_SOURCE_DIR}/platform)
+set(SPSEC_PARTICIPANT_DIR ${CMAKE_SOURCE_DIR}/spsec_participant)
+set(SPSEC_CAN_PROTOCOL_DIR ${CMAKE_SOURCE_DIR}/spsec_can_protocol)
+include(${SPSEC_COMMON_DIR}/sources.cmake)
+include(${SPSEC_PLATFORM_DIR}/sources.cmake)
+include(${SPSEC_PARTICIPANT_DIR}/sources.cmake)
+include(${SPSEC_CAN_PROTOCOL_DIR}/sources.cmake)
+include_directories(
+    ${SPSEC_COMMON_INCLUDE_DIRS}
+    ${SPSEC_PLATFORM_INCLUDE_DIRS}
+    ${SPSEC_PARTICIPANT_INCLUDE_DIRS}
+    ${SPSEC_CAN_PROTOCOL_INCLUDE_DIRS})
+set(COMMON_SOURCES ${SPSEC_COMMON_SOURCES})
+set(PLATFORM_SOURCES ${SPSEC_PLATFORM_SOURCES})
+set(PARTICIPANT_SOURCES ${SPSEC_PARTICIPANT_SOURCES})
+set(PROJECT_SOURCES ${SPSEC_CAN_PROTOCOL_SOURCES})
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Source files
-# ─────────────────────────────────────────────────────────────────────────────
-set(COMMON_SOURCES
-    common/spsec_common.c
-    common/spsec_errors.c
-    common/config.c
-    common/crypto.c
-    common/crypto_backend_registry.c
-    common/crypto_kdf.c
-    common/crypto_kdf_registry.c
-    common/keys.c
-    common/messages_core.c
-    common/messages_handshake.c
-    common/messages_session.c
-    common/messages_register.c
-    common/hal/nvol_storage.c
-    common/hal/nvol_storage_file.c
-    common/hal/nvol_storage_registry.c
-)
-
-# Platform sources selected by target
-if(spsec_platform_lower STREQUAL "linux")
-    set(PLATFORM_SOURCES
-        platform/can_interface.c
-        platform/logging.c
-        platform/randomgen.c
-        platform/timer.c
-        platform/nvol_storage.c
-        platform/led_status.c
-        platform/device_info.c
-        platform/can_bitrate.c
-        platform/dll_events.c
-        platform/system.c
-    )
-elseif(spsec_platform_lower STREQUAL "lpc55s16")
-    set(PLATFORM_SOURCES
-        platform/lpc55s16/can_interface.c
-        platform/lpc55s16/logging.c
-        platform/lpc55s16/randomgen.c
-        platform/lpc55s16/timer.c
-        platform/lpc55s16/led_status.c
-        platform/lpc55s16/device_info.c
-        platform/lpc55s16/can_bitrate.c
-        platform/lpc55s16/dll_events.c
-        platform/lpc55s16/system.c
-    )
-    # LPC55S16 needs MCUXpresso SDK includes
-    if(DEFINED ENV{MCUX_SDK_PATH})
-        include_directories($ENV{MCUX_SDK_PATH}/devices/LPC55S16)
-        include_directories($ENV{MCUX_SDK_PATH}/devices/LPC55S16/drivers)
-        include_directories($ENV{MCUX_SDK_PATH}/CMSIS)
-    else()
-        message(WARNING "MCUX_SDK_PATH not set — LPC55S16 build will fail without SDK headers")
-    endif()
-endif()
-
-set(PARTICIPANT_SOURCES
-    spsec_participant/participant_keys.c
-    spsec_participant/participant_state.c
-    spsec_participant/participant.c
-    spsec_participant/participant_lifecycle.c
-    spsec_participant/participant_storage.c
-    spsec_participant/register_operations.c
-    spsec_participant/register_validation.c
-    spsec_participant/register_write_apply.c
-    spsec_participant/register_write_init.c
-    spsec_participant/register_write_segment.c
-    spsec_participant/register_read_init.c
-    spsec_participant/register_read_segment.c
-    spsec_participant/configuration_loop.c
-    spsec_participant/session_appdata.c
-    spsec_participant/session_crypto.c
-    spsec_participant/session_handshake.c
-    spsec_participant/session_heartbeat.c
-    spsec_participant/session_loop_waiting.c
-    spsec_participant/session_loop_secure.c
-    spsec_participant/session_loop_warning.c
-    spsec_participant/session_loops_common.c
-    spsec_participant/session_timesync.c
-    spsec_participant/internal_events.c
-)
-
-# Protocol and application sources
-set(PROJECT_SOURCES
-    src/participant_can.c
-    spsec_can_protocol/spsec_protocol_can.c
-    spsec_can_protocol/protocol_handshake.c
-    spsec_can_protocol/protocol_session.c
-    spsec_can_protocol/protocol_register.c
-    spsec_can_protocol/participant_channel_can.c
-)
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Core static library (shared by the binary and the unit tests)
-# ─────────────────────────────────────────────────────────────────────────────
 add_library(spsec_core STATIC
     ${COMMON_SOURCES}
     ${SPSEC_BACKEND_SOURCES}
@@ -371,6 +295,7 @@ add_library(spsec_core STATIC
     ${PROJECT_SOURCES}
 )
 target_link_libraries(spsec_core PUBLIC ${SPSEC_BACKEND_LIBS} ${PLATFORM_LIBS})
+
 if(SPSEC_BACKEND_DEFINES)
     target_compile_definitions(spsec_core PUBLIC ${SPSEC_BACKEND_DEFINES})
 endif()
@@ -380,26 +305,31 @@ endif()
 # Apply stricter warnings only to project code, not external libraries
 target_compile_options(spsec_core PRIVATE -Wsign-conversion -Wconversion)
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Executable target(s)
-# ─────────────────────────────────────────────────────────────────────────────
 if(spsec_platform_lower STREQUAL "linux")
     add_executable(spsec_participant src/main_participant.c)
     target_link_libraries(spsec_participant spsec_core)
     target_compile_options(spsec_participant PRIVATE -Wsign-conversion -Wconversion)
     set(EXECUTABLE_OUTPUT_NAME "spsec_participant")
 elseif(spsec_platform_lower STREQUAL "lpc55s16")
-    # Baremetal application entry point: provide main.c and link spsec_core.
     message(STATUS "LPC55S16: Library-only build. Provide your own main.c linking spsec_core.")
     set(EXECUTABLE_OUTPUT_NAME "spsec_lpc55s16")
 endif()
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Tests (Linux only)
-# ─────────────────────────────────────────────────────────────────────────────
 option(SPSEC_BUILD_TESTS "Build the SPsec unit/e2e test suite" ON)
 if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     enable_testing()
+    if(SPSEC_FUZZ)
+        # Every CAN frame on the bus is untrusted input: the frame parsers.
+        add_executable(fuzz_can_frame tests/fuzz/fuzz_can_frame.c)
+        target_link_libraries(fuzz_can_frame spsec_core)
+        target_link_options(fuzz_can_frame PRIVATE -fsanitize=fuzzer)
+        # The same frames through a participant's SECURE loop (its own free paths).
+        add_executable(fuzz_secure_loop tests/fuzz/fuzz_secure_loop.c)
+        target_link_libraries(fuzz_secure_loop spsec_core)
+        target_link_options(fuzz_secure_loop PRIVATE -fsanitize=fuzzer -Wl,--wrap=participant_channel_receive)
+    endif()
     add_executable(test_crypto tests/test_crypto.c)
     target_link_libraries(test_crypto spsec_core)
     add_test(NAME crypto_kat COMMAND test_crypto)
@@ -415,6 +345,9 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     add_executable(test_timer tests/test_timer.c)
     target_link_libraries(test_timer spsec_core)
     add_test(NAME timer_guard COMMAND test_timer)
+    add_executable(test_log_json_escape tests/test_log_json_escape.c)
+    target_link_libraries(test_log_json_escape spsec_core)
+    add_test(NAME log_json_escape COMMAND test_log_json_escape)
 
     add_executable(test_participant_state tests/test_participant_state.c)
     target_link_libraries(test_participant_state spsec_core)
@@ -479,6 +412,7 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     add_executable(test_sync_broadcast_no_window tests/test_sync_broadcast_no_window.c)
     target_link_libraries(test_sync_broadcast_no_window spsec_core)
     add_test(NAME sync_broadcast_no_window COMMAND test_sync_broadcast_no_window)
+
     add_executable(test_broadcast_forward_only tests/test_broadcast_forward_only.c)
     target_link_libraries(test_broadcast_forward_only spsec_core)
     add_test(NAME broadcast_forward_only COMMAND test_broadcast_forward_only)
@@ -490,14 +424,28 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     target_link_options(poc_sync_broadcast_replay PRIVATE
                         -Wl,--wrap=participant_channel_send_spapp_data)
 
+    add_executable(test_spsec_part1_rules tests/test_spsec_part1_rules.c)
+    target_link_libraries(test_spsec_part1_rules spsec_core)
+    target_link_options(test_spsec_part1_rules PRIVATE
+                        -Wl,--wrap=participant_channel_send_spapp_data)
+    add_test(NAME spsec_part1_rules COMMAND test_spsec_part1_rules)
+
+    add_executable(test_bystander_drop tests/test_bystander_drop.c)
+    target_link_libraries(test_bystander_drop spsec_core)
+    target_link_options(test_bystander_drop PRIVATE -Wl,--wrap=participant_channel_receive)
+    add_test(NAME bystander_drop COMMAND test_bystander_drop)
 
     add_executable(test_appdata_aad tests/test_appdata_aad.c)
     target_link_libraries(test_appdata_aad spsec_core)
     add_test(NAME appdata_aad COMMAND test_appdata_aad)
 
-    add_executable(test_tick_scaling tests/test_tick_scaling.c)
-    target_link_libraries(test_tick_scaling spsec_core)
-    add_test(NAME tick_scaling COMMAND test_tick_scaling)
+    add_executable(test_spsec_part10_registers tests/test_spsec_part10_registers.c)
+    target_link_libraries(test_spsec_part10_registers spsec_core)
+    add_test(NAME spsec_part10_registers COMMAND test_spsec_part10_registers)
+
+    add_executable(test_timestamp_reconstruction tests/test_timestamp_reconstruction.c)
+    target_link_libraries(test_timestamp_reconstruction spsec_core)
+    add_test(NAME timestamp_reconstruction COMMAND test_timestamp_reconstruction)
 
     add_executable(test_sync_restart_recovery tests/test_sync_restart_recovery.c)
     target_link_libraries(test_sync_restart_recovery spsec_core)
@@ -535,6 +483,29 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     target_link_libraries(test_timesync_ready spsec_core)
     add_test(NAME timesync_ready COMMAND test_timesync_ready)
 
+    # Known-answer vectors from tests/kat/spsec302_reference.py (SPsec302 v1.44)
+    add_executable(test_kat_spsec302 tests/test_kat_spsec302.c)
+    target_include_directories(test_kat_spsec302 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(test_kat_spsec302 spsec_core)
+    target_link_options(test_kat_spsec302 PRIVATE
+                        -Wl,--wrap=participant_channel_send_server_finished)
+    add_test(NAME kat_spsec302 COMMAND test_kat_spsec302)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME kat_spsec302_reference_current
+                 COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/kat/spsec302_reference.py)
+        # Log tag generator and decoder over this checkout's call sites (common with tools/)
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/common/tools/tests/test_log_tags.py)
+            set(_log_tag_roots common spsec_participant spsec_can_protocol platform src)
+            list(TRANSFORM _log_tag_roots PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
+            string(REPLACE ";" ":" _log_tag_roots "${_log_tag_roots}")
+            add_test(NAME log_tags
+                     COMMAND ${Python3_EXECUTABLE} -m unittest discover -s common/tools/tests
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+            set_tests_properties(log_tags PROPERTIES ENVIRONMENT "SPSEC_LOG_TAGS_ROOTS=${_log_tag_roots}")
+        endif()
+    endif()
+
     add_executable(test_session_handshake tests/test_session_handshake.c)
     target_link_libraries(test_session_handshake spsec_core)
     add_test(NAME session_handshake COMMAND test_session_handshake)
@@ -566,21 +537,11 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     if(TSHARK_BIN)
         add_test(NAME wireshark_dissector COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_wireshark_dissector_test.sh)
         set_tests_properties(wireshark_dissector PROPERTIES ENVIRONMENT "SPSEC_DISSECTOR=${CMAKE_CURRENT_SOURCE_DIR}/wireshark/spsec.lua" TIMEOUT 30)
+        # The live capture (tests/wireshark_live_capture.sh, vcan16-19) needs the Python configurator: run by hand
     endif()
 
-    # E2E Sync-role restart recovery; needs live vcan and the default salt build
-    if(SPSEC_SALT_LEN STREQUAL "8")
-        execute_process(COMMAND ip link show vcan0
-                        RESULT_VARIABLE VCAN0_MISSING
-                        OUTPUT_QUIET ERROR_QUIET)
-        if(VCAN0_MISSING EQUAL 0)
-            add_test(NAME e2e_sync_restart_recovery
-                    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_e2e_sync_restart.sh)
-            set_tests_properties(e2e_sync_restart_recovery PROPERTIES
-                                 ENVIRONMENT "SPSEC_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-                                 TIMEOUT 90)
-        endif()
-    endif()
+    # The end-to-end scripts tests/run_e2e*.sh drive the participant with the Python configurator (submodule
+    # canopens_configurator_python): run by hand, no ctest
 
     add_executable(test_fallback_decryption tests/test_fallback_decryption.c)
     target_link_libraries(test_fallback_decryption spsec_core)
@@ -598,6 +559,14 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     target_link_libraries(test_code_update_abort spsec_core)
     add_test(NAME code_update_abort COMMAND test_code_update_abort)
 
+    add_executable(test_sync_timestamp_persist tests/test_sync_timestamp_persist.c)
+    target_link_libraries(test_sync_timestamp_persist spsec_core)
+    add_test(NAME sync_timestamp_persist COMMAND test_sync_timestamp_persist)
+
+    add_executable(test_nvol_key_protect tests/test_nvol_key_protect.c)
+    target_link_libraries(test_nvol_key_protect spsec_core)
+    add_test(NAME nvol_key_protect COMMAND test_nvol_key_protect)
+
     add_executable(test_nvol_corruption tests/test_nvol_corruption.c)
     target_link_libraries(test_nvol_corruption spsec_core)
     add_test(NAME nvol_corruption COMMAND test_nvol_corruption)
@@ -607,9 +576,7 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     add_test(NAME timesync_auth COMMAND test_timesync_auth)
 endif()
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Static analysis targets (Linux only)
-# ─────────────────────────────────────────────────────────────────────────────
 if(spsec_platform_lower STREQUAL "linux")
     find_program(CPPCHECK cppcheck)
     if(CPPCHECK)
@@ -633,7 +600,9 @@ if(spsec_platform_lower STREQUAL "linux")
     endif()
 
     find_program(CLANG_TIDY clang-tidy)
-    if(CLANG_TIDY AND EXISTS ${CMAKE_BINARY_DIR}/compile_commands.json)
+    # compile_commands.json is written when the build files are generated, so it does not exist yet in a
+    # fresh build directory; the target only runs after a build
+    if(CLANG_TIDY)
         # Run clang-tidy only on sources compiled for the active crypto backend
         set(CLANG_TIDY_COMMON_FILES_REL ${COMMON_SOURCES} ${SPSEC_BACKEND_SOURCES})
         list(REMOVE_DUPLICATES CLANG_TIDY_COMMON_FILES_REL)
@@ -660,33 +629,7 @@ if(spsec_platform_lower STREQUAL "linux")
     endif()
 endif()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Documentation (Doxygen)
-# ─────────────────────────────────────────────────────────────────────────────
-option(BUILD_DOCS "Build API documentation with Doxygen" OFF)
-if(BUILD_DOCS)
-    find_package(Doxygen)
-    if(DOXYGEN_FOUND)
-        set(DOXYGEN_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/docs)
-        set(DOXYGEN_RECURSIVE YES)
-        set(DOXYGEN_EXTRACT_ALL YES)
-        doxygen_add_docs(doc
-            ${CMAKE_SOURCE_DIR}/src
-            ${CMAKE_SOURCE_DIR}/common
-            ${CMAKE_SOURCE_DIR}/platform
-            ${CMAKE_SOURCE_DIR}/spsec_participant
-            ${CMAKE_SOURCE_DIR}/spsec_can_protocol
-            COMMENT "Generating API documentation with Doxygen"
-        )
-        message(STATUS "Doxygen: Found - 'doc' target available")
-    else()
-        message(WARNING "Doxygen not found - documentation target disabled")
-    endif()
-endif()
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Installation & Packaging
-# ─────────────────────────────────────────────────────────────────────────────
 if(spsec_platform_lower STREQUAL "linux")
     # Install library
     install(TARGETS spsec_core
@@ -717,12 +660,22 @@ if(spsec_platform_lower STREQUAL "linux")
         RUNTIME DESTINATION bin
     )
 
-    # CPack configuration
-    include(CPack)
+    # With the wolfSSL backend the participant links wolfSSL as a shared library (wolfSSL's own default): ship it
+    # and let the installed binary find it next to itself
+    if(TARGET wolfssl)
+        get_target_property(_spsec_wolf_type wolfssl TYPE)
+        if(_spsec_wolf_type STREQUAL "SHARED_LIBRARY")
+            install(TARGETS wolfssl LIBRARY DESTINATION lib)
+            set_target_properties(spsec_participant PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+        endif()
+    endif()
+
+    # CPack configuration: CPack reads the CPACK_* variables when it is included, so include it last
     set(CPACK_PACKAGE_NAME "spsec-participant")
     set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "CANopenS SPsec Participant")
     set(CPACK_PACKAGE_VENDOR "Hochschule Offenburg - ivESK")
     set(CPACK_PACKAGE_CONTACT "ivESK")
     set(CPACK_GENERATOR "TGZ;DEB")
+    include(CPack)
 endif()

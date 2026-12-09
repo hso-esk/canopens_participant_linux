@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_comm_key_rederivation.c
- * @brief Verifies that writing a new Seed key immediately re-derives communication keys.
- */
+/** @file test_comm_key_rederivation.c
+ * @brief Verifies that writing a new Seed key immediately re-derives communication keys. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -79,7 +77,7 @@ int main(void) {
     return 1;
   }
 
-  /* Constant timestamp to isolate seed change from epoch rollover. */
+/* Timestamp past the first bit-23 transition, held constant to isolate "seed changed" from "epoch rolled". */
   uint8_t ts[8];
   ts_to_le8((uint64_t)0x05000000ULL, ts);
 
@@ -91,10 +89,11 @@ int main(void) {
 
   uint8_t even_a[KEY_LEN], odd_a[KEY_LEN];
 
-  /* Case 1: install Seed A, derive communication keys. */
+  /* Case 1: install Seed A, derive the communication keys. */
   printf("Case 1: derive communication keys from Seed A...\n");
   CHECK(apply_key(&p, 3, seed_a) == SPSEC_SUCCESS, "Case 1: Seed A installed");
   CHECK(apply_salt(&p, 3, salt) == SPSEC_SUCCESS, "Case 1: Seed salt installed");
+  { uint8_t kid[4] = {0x01, 0x30, 0, 0}; apply_key_id(&p, 3, kid, 4); }
 
   CHECK(communication_keys_update(&p.comm_keys, ts) == 0,
         "Case 1: communication_keys_update() succeeds");
@@ -111,6 +110,8 @@ int main(void) {
   // this fix the ts_parts survive and mask the new seed.
   printf("Case 2: Seed key write invalidates the derived-key cache...\n");
   CHECK(apply_key(&p, 3, seed_b) == SPSEC_SUCCESS, "Case 2: Seed B installed");
+  apply_salt(&p, 3, salt);
+  { uint8_t kid[4] = {0x02, 0x30, 0, 0}; CHECK(apply_key_id(&p, 3, kid, 4) == SPSEC_SUCCESS, "Key ID completes the set"); }
   CHECK(is_all_zero(p.comm_keys.even_key_ts_part,
                     sizeof(p.comm_keys.even_key_ts_part)),
         "Case 2: even_key_ts_part cleared by the Seed write");
@@ -140,6 +141,8 @@ int main(void) {
   // landing back on Seed A's keys.
   printf("Case 4: rotating back to Seed A restores Seed A's keys...\n");
   CHECK(apply_key(&p, 3, seed_a) == SPSEC_SUCCESS, "Case 4: Seed A reinstalled");
+  apply_salt(&p, 3, salt);
+  { uint8_t kid[4] = {0x02, 0x30, 0, 0}; CHECK(apply_key_id(&p, 3, kid, 4) == SPSEC_SUCCESS, "Key ID completes the set"); }
   CHECK(communication_keys_update(&p.comm_keys, ts) == 0,
         "Case 4: communication_keys_update() succeeds");
   CHECK(memcmp(p.comm_keys.even_key, even_a, KEY_LEN) == 0,

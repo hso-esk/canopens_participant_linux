@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_participant_state.c
- * @brief Unit tests for the participant state machine transitions.
- */
+/** @file test_participant_state.c
+ * @brief Unit tests for the participant state machine transitions. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -92,20 +90,20 @@ int main(void) {
           "Case 4: state transitions to WARNING");
     CHECK(p.state_info.alert_flag == true,
           "Case 4: alert_flag is true in WARNING");
-    CHECK(p.warning_state.event_occurred == false,
-          "Case 4: warning_state.event_occurred is false immediately after transition");
+    CHECK(p.warning_state.frame_authenticated == false,
+          "Case 4: no frame authenticated yet in the new hold window");
   }
 
   // Case 5: Repeated SECURITY_EVENT in WARNING stays in WARNING
   // State is already WARNING from Case 4
   {
-    p.warning_state.event_occurred = true;
+    participant_note_frame_authenticated(&p);
     bool ret = participant_state_transition(&p, SPSEC_EVENT_SECURITY_EVENT);
     CHECK(ret == false, "Case 5: second SECURITY_EVENT in WARNING returns false (no state change)");
     CHECK(p.state_info.state == SPSEC_STATE_WARNING,
           "Case 5: state remains WARNING");
-    CHECK(p.warning_state.event_occurred == false,
-          "Case 5: warning_state.event_occurred is false (not latched true) - REGRESSION TEST");
+    CHECK(p.warning_state.frame_authenticated == false,
+          "Case 5: a new security event restarts the hold without authenticated frames");
   }
 
   // Case 6: EVENTS_CLEAR from WARNING -> SECURE
@@ -119,13 +117,52 @@ int main(void) {
           "Case 6: alert_flag is false in SECURE");
   }
 
-  // Case 7: SECURITY_ABORT from SECURE -> WAITING
+  // Case 7: SECURITY_ABORT is only defined out of WARNING (SPsec201 §2.2.3.2)
   p.state_info.state = SPSEC_STATE_SECURE;
   {
     bool ret = participant_state_transition(&p, SPSEC_EVENT_SECURITY_ABORT);
-    CHECK(ret == true, "Case 7: SECURITY_ABORT from SECURE returns true");
+    CHECK(ret == false, "Case 7: SECURITY_ABORT from SECURE is ignored");
+    CHECK(p.state_info.state == SPSEC_STATE_SECURE,
+          "Case 7: state stays SECURE");
+  }
+
+  // Case 7b: SECURITY_ABORT from WARNING -> WAITING clears alert and sync
+  p.state_info.state = SPSEC_STATE_WARNING;
+  p.state_info.alert_flag = true;
+  p.timesync.is_synchronized = true;
+  {
+    bool ret = participant_state_transition(&p, SPSEC_EVENT_SECURITY_ABORT);
+    CHECK(ret == true, "Case 7b: SECURITY_ABORT from WARNING returns true");
     CHECK(p.state_info.state == SPSEC_STATE_WAITING,
-          "Case 7: state transitions to WAITING");
+          "Case 7b: state transitions to WAITING");
+    CHECK(p.state_info.alert_flag == false, "Case 7b: alert cleared on entering WAITING");
+    CHECK(p.timesync.is_synchronized == false,
+          "Case 7b: WAITING re-acquires authenticated time");
+    CHECK(participant_get_status_register(&p) == SPSEC_STATE_WAITING,
+          "Case 7b: status register is 1 without alert bit");
+  }
+
+  // Case 7c: ENTER_CONFIG from WARNING clears alert; status reads 4
+  p.state_info.state = SPSEC_STATE_WARNING;
+  p.state_info.alert_flag = true;
+  {
+    bool ret = participant_state_transition(&p, SPSEC_EVENT_ENTER_CONFIG);
+    CHECK(ret == true, "Case 7c: ENTER_CONFIG from WARNING returns true");
+    CHECK(p.state_info.alert_flag == false, "Case 7c: alert cleared on leaving WARNING");
+    CHECK(participant_get_status_register(&p) == 4,
+          "Case 7c: status register read in configuration is 4");
+  }
+
+  // Case 7d: EXIT_CONFIG -> WAITING (Start Security) even if synchronized
+  p.state_info.state = SPSEC_STATE_CONFIGURATION;
+  p.timesync.is_synchronized = true;
+  {
+    bool ret = participant_state_transition(&p, SPSEC_EVENT_EXIT_CONFIG);
+    CHECK(ret == true, "Case 7d: EXIT_CONFIG returns true");
+    CHECK(p.state_info.state == SPSEC_STATE_WAITING,
+          "Case 7d: EXIT_CONFIG goes to WAITING");
+    CHECK(p.timesync.is_synchronized == false,
+          "Case 7d: time must be re-authenticated after configuration");
   }
 
   // Case 8: SHUTDOWN from SECURE -> SHUTDOWN

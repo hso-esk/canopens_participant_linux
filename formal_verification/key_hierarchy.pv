@@ -9,7 +9,27 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec key hierarchy. *)
+(* SPsec key hierarchy and PSK onboarding:
+   Provisioning Key (factory OOB) -> Integrator Key -> Seed Key.
+   ProVerif counterpart of key_hierarchy.spthy (Tamarin), for unbounded sessions.
+   Sources: register_validation.c (register_check_access),
+            register_write_apply.c (apply_key).
+
+   The hierarchy (SPsec201 v1.37 §2.4.1, SPsec302 v1.42 §2.3.1, with the stricter
+   paper v3.1 policy) specifies:
+     - Provisioning Key: written once in a Device Claim Token session in a
+       trusted environment, or out of band by the manufacturer. Modelled here
+       as out of band; the in-band case is analysed in key_hierarchy.spthy.
+     - Integrator Key: written once during a Provisioning Key session.
+     - Seed Key: written during an Integrator Key session only (paper v3.1
+       policy; a Provisioning Key session writes the Integrator Key set only,
+       and the Seed Key opens no session).
+
+   Session key derivation and mutual authentication use the 4-way microTLS handshake.
+   Writes use AEAD with a monotonic session counter nonce.
+   When the Provisioning Key is established in a trusted out-of-band environment,
+   all subsequent child keys (Integrator and Seed Keys) achieve secrecy and
+   injective agreement against an unbounded Dolev-Yao network attacker. *)
 
 free c: channel.
 
@@ -95,14 +115,7 @@ process
       Client(p, prov, prov_k, integ, integ_k) |
       Server(p, prov, prov_k, integ)
     ) | (
-      (* Rotate Integrator Key under Integrator Key (Rule 4) *)
-      new new_integ_k: key;
-      (
-        Client(p, integ, integ_k, integ, new_integ_k) |
-        Server(p, integ, integ_k, integ)
-      )
-    ) | (
-      (* Install Seed Key under Integrator Key (Rule 2) *)
+      (* Install Seed Key under Integrator Key *)
       Client(p, integ, integ_k, seed, seed_k) |
       Server(p, integ, integ_k, seed)
     )

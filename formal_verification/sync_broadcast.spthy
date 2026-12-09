@@ -12,7 +12,25 @@
 theory sync_broadcast
 begin
 
-/* Tamarin model: SPsec sync broadcast. */
+/*
+ * SPsec ongoing Sync Time Broadcast - the second half of time authentication,
+ * after the initial Parameter Authentication (param_auth.spthy). Source:
+ * participant_handle_timesync_broadcast() in session_loops_common.c and
+ * timer_set_timestamp() in platform/timer.c.
+ *
+ * The Sync periodically broadcasts its current timer value, authenticated
+ * (tag-only AEAD) under the group Communication Key ck = hkdf(seed, epoch).
+ * Unlike Parameter Authentication, the broadcast carries NO per-receiver
+ * random: it is authenticated but not fresh. A receiver that verifies the
+ * tag adopts the carried timer value.
+ *
+ * This model shows the consequence proven concretely by
+ * formal_verification/poc/poc_sync_broadcast_replay.c: an external attacker
+ * can replay a recorded broadcast and roll a receiver's clock back.
+ *
+ * Abstraction: epochs and timer values are public terms; time ordering is
+ * modeled by the rule sequence, not by arithmetic.
+ */
 
 functions: hkdf/2, mac/2
 
@@ -57,7 +75,11 @@ lemma broadcast_authentic:
      Adopt(E, tim) @i & not (Ex #r. RevealSeed() @r)
      ==> Ex #j. Broadcast(E, tim) @j & j < i"
 
-/* Replay / rollback verification in same epoch. */
+/* Replay / rollback (expected: verified = attack exists). The Sync
+   broadcasts tim1 then a later tim2 in the same epoch; a receiver adopts
+   tim2 and can then be made to adopt the earlier tim1 again by replay -
+   there is no freshness binding, so the clock moves backwards. This is the
+   attack the PoC reproduces end to end (down to AES-GCM nonce reuse). */
 lemma attack_broadcast_replay_rollback:
   exists-trace
   "Ex E tim1 tim2 #b1 #b2 #a2 #a1.

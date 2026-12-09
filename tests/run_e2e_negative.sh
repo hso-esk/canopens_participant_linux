@@ -11,17 +11,16 @@
 # included within the root folder of this work.
 #
 
-# Fault injection and negative tests for tag corruption and unauthorized access.
+# Fault injection and negative security tests: tag corruption, frame drops, unauthorized register reads.
 # Usage: tests/run_e2e_negative.sh [--keep] [--log-level LEVEL]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_SRC="$REPO_ROOT/canopens_configurator_python/src"
-CONFIGURATOR_TESTS="$REPO_ROOT/canopens_configurator_python/tests"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+LIVE_TESTS="$E2E_LINUX_DIR/live"   # the fault-injection suite
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 TARGET_PID=120
 
 KEEP=0
@@ -74,13 +73,15 @@ fi
 [[ -x "$PARTICIPANT_BIN" ]] || { echo "[negative] $PARTICIPANT_BIN not found; build first" >&2; exit 1; }
 python3 -c "import can, Crypto" 2>/dev/null || {
   echo "[negative] Python configurator deps missing" >&2; exit 1; }
-# Match on /proc/PID/exe to avoid comm truncation false negatives.
+# Match on /proc/PID/exe, not name or command line: pgrep -f matches shells mentioning the binary,
+# pgrep -x never matches (comm is truncated to 15 chars).
 stale_participants() {
   local target p exe
   target="$(readlink -f "$PARTICIPANT_BIN" 2>/dev/null)" || return 0
   [ -n "$target" ] || return 0
   for p in /proc/[0-9]*; do
-    # Strip deleted suffix to detect stale processes holding old inodes.
+    # A participant started before a rebuild keeps the OLD inode, so its exe link ends in " (deleted)";
+    # strip that suffix or stale processes survive a rebuild and poison the bus.
     exe="$(readlink "$p/exe" 2>/dev/null)"
     exe="${exe% (deleted)}"
     if [ "$exe" = "$target" ]; then
@@ -104,12 +105,12 @@ wait_for_log "$RUNDIR/p$TARGET_PID.log" "Starting main loop" 10 || {
   echo "[negative] participant did not start" >&2; OVERALL_RC=1; exit 1; }
 
 log "running fault-injection suite"
-cd "$REPO_ROOT/canopens_configurator_python"
+cd "$CONFIGURATOR_DIR"
 SPSEC_LIVE_PID="$TARGET_PID" \
 SPSEC_LIVE_IFACE=vcan0 \
 SPSEC_LIVE_KEYS="$KEYS_FILE" \
 PYTHONPATH="$CONFIGURATOR_SRC" \
-  timeout 300 python3 -m unittest discover -s "$CONFIGURATOR_TESTS" \
+  timeout 300 python3 -m unittest discover -s "$LIVE_TESTS" \
     -p "test_negative_live.py" -v 2>&1 | tee "$RUNDIR/negative.log"
 rc=${PIPESTATUS[0]}
 

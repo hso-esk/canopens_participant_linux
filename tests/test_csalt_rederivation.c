@@ -9,7 +9,8 @@
  * included within the root folder of this work.
  */
 
-/* Verifies csalt change invalidates derived communication keys. */
+/** @file test_csalt_rederivation.c
+ * @brief A csalt change always invalidates derived keys, even if the 16-bit epoch cache tag aliases. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -61,15 +62,15 @@ int main(void) {
     return 1;
   }
 
-  // Epoch index with identical low 16 bits to test cache tag aliasing.
+// Epochs m = 5 and m + 2^16 have identical low 16 bits, so the 5-byte cache tag aliases between them.
   const uint64_t PERIOD = 1ULL << 24;
   uint64_t m1 = 5, m2 = 5 + 0x10000ULL;
   uint8_t ts1[8], ts2[8];
   ts_to_le8(m1 * PERIOD + (1ULL << 23) + 100, ts1); // mid-epoch, well inside
   ts_to_le8(m2 * PERIOD + (1ULL << 23) + 100, ts2);
 
-  uint8_t csalt_a[4] = {0xAA, 0xAA, 0xAA, 0xAA};
-  uint8_t csalt_b[4] = {0xBB, 0xBB, 0xBB, 0xBB};
+  uint8_t csalt_a[CSALT_LEN] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA};
+  uint8_t csalt_b[CSALT_LEN] = {0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB};
 
   printf("Case 1: derive keys under csalt A at epoch m1...\n");
   communication_keys_set_csalt(&ck, csalt_a);

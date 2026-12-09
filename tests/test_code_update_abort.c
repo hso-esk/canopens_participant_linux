@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_code_update_abort.c
- * @brief Tests aborting segmented code updates and resetting the write accumulator.
- */
+/** @file test_code_update_abort.c
+ * @brief Tests aborting segmented code updates and resetting the write accumulator. */
 
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L

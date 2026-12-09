@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_heartbeat_cycle.c
- * @brief Regression tests for participant_get_heartbeat_cycle_ms().
- */
+/** @file test_heartbeat_cycle.c
+ * @brief Regression tests for participant_get_heartbeat_cycle_ms(). */
 
 #include "spsec_common.h"
 #include "participant.h"

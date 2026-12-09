@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_nvol_storage_binary.c
- * @brief Unit tests for nvol_storage binary format functions.
- */
+/** @file test_nvol_storage_binary.c
+ * @brief Unit tests for nvol_storage binary format functions. */
 
 #include "spsec_common.h"
 #include "nvol_storage.h"
@@ -40,9 +38,7 @@ int main(void) {
     return 1;
   }
 
-  // ============================================================
   // u16 tests
-  // ============================================================
   printf("Testing u16 write/read round-trip...\n");
   {
     // Test 0xABCD
@@ -70,9 +66,7 @@ int main(void) {
     CHECK(val == 0xFFFF, "u16 0xFFFF: value matches");
   }
 
-  // ============================================================
   // u32 tests
-  // ============================================================
   printf("Testing u32 write/read round-trip...\n");
   {
     // Test 0xDEADBEEF
@@ -100,9 +94,7 @@ int main(void) {
     CHECK(val == 0xFFFFFFFF, "u32 0xFFFFFFFF: value matches");
   }
 
-  // ============================================================
   // u64 tests
-  // ============================================================
   printf("Testing u64 write/read round-trip...\n");
   {
     // Test 0x0123456789ABCDEF
@@ -130,9 +122,7 @@ int main(void) {
     CHECK(val == 0xFFFFFFFFFFFFFFFFULL, "u64 0xFFFFFFFFFFFFFFFF: value matches");
   }
 
-  // ============================================================
   // varlen tests
-  // ============================================================
   printf("Testing varlen write/read round-trip...\n");
   {
     uint8_t write_buf[5] = {0x11, 0x22, 0x33, 0x44, 0x55};
@@ -148,9 +138,7 @@ int main(void) {
           "varlen 5 bytes: data matches via memcmp");
   }
 
-  // ============================================================
   // Atomicity & Orphaned .tmp file isolation test
-  // ============================================================
   printf("Testing atomic write isolation (abandoned .tmp files ignored)...\n");
   {
     uint32_t val = 0x12345678;
@@ -171,9 +159,7 @@ int main(void) {
     CHECK(read_back == val, "read value is uncorrupted by .tmp file");
   }
 
-  // ============================================================
   // Final cleanup
-  // ============================================================
   nvol_storage_cleanup();
   {
     int rc = system("rm -rf ./test_nvol_storage_binary_data");

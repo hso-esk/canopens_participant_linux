@@ -9,10 +9,12 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_sync_restart_recovery.c
- * @brief Tests Sync-role restart recovery when sync broadcasts become unverifiable.
- */
+/** @file test_sync_restart_recovery.c
+ * @brief Security Abort (SPsec201 v1.38 §2.2.3.2): stale authentication plus security event gives Waiting. */
+
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 
 #include "participant.h"
 #include "spsec_common.h"
@@ -22,6 +24,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                       \
@@ -32,112 +35,56 @@ static int g_failures = 0;
     }                                                                          \
   } while (0)
 
-static int init_test_participant(Participant *p_ptr) {
+static void setup_secure(Participant *p_ptr) {
   memset(p_ptr, 0, sizeof(*p_ptr));
-  if (timer_init(&p_ptr->timer, 8) != 0) {
-    fprintf(stderr, "timer_init failed\n");
-    return 1;
-  }
-  // Defaults matching participant_init()'s timesync block.
-  p_ptr->timesync.broadcast_wait_us = 15000000ULL; // 15 s
+  timer_init(&p_ptr->timer, 8);
+  p_ptr->state_info.state = SPSEC_STATE_WAITING;
+  p_ptr->warning_state.hold_time_us = 10000000ULL;
+  p_ptr->timesync.sync_timeout_us = 25000000ULL;
   p_ptr->timesync.is_synchronized = true;
-  p_ptr->timesync.last_successful = 0;
-  return 0;
+  p_ptr->timesync.last_successful = timer_get_current_time_us(&p_ptr->timer);
+  participant_state_transition(p_ptr, SPSEC_EVENT_SECURITY_ESTABLISHED);
 }
-
-static void destroy_test_participant(Participant *p_ptr) { timer_destroy(&p_ptr->timer); }
 
 int main(void) {
   configure_logging("CRITICAL");
+  Participant p;
 
-  const uint64_t WAIT = 15000000ULL; // 15 s window used throughout
+  // 1. Failures while traffic keeps authenticating: stays in Warning
+  setup_secure(&p);
+  participant_handle_security_event(&p, SPSEC_SYNC_REFR_AUTH_FAILURE);
+  CHECK(p.state_info.state == SPSEC_STATE_WARNING, "1: first failure -> WARNING");
+  participant_note_frame_authenticated(&p);
+  participant_handle_security_event(&p, SPSEC_SYNC_REFR_AUTH_FAILURE);
+  CHECK(p.state_info.state == SPSEC_STATE_WARNING,
+        "1: recent authenticated frame -> stays WARNING (no forced abort)");
+  CHECK(p.timesync.is_synchronized, "1: still synchronized");
+  timer_destroy(&p.timer);
 
-  // A healthy bus keeps refreshing last_successful, so a broadcast that
-  // fails to verify is a stray frame and must NOT evict the node.
-  printf("Testing failure inside the wait window is ignored...\n");
-  {
-    Participant p;
-    if (init_test_participant(&p))
-      return 1;
+  // 2. Sync role restarted: only unverifiable frames arrive. Once the last
+  //    authentication is older than the hold time, the next event aborts.
+  setup_secure(&p);
+  p.warning_state.hold_time_us = 1000; // 1 ms
+  participant_handle_security_event(&p, SPSEC_SYNC_REFR_AUTH_FAILURE);
+  CHECK(p.state_info.state == SPSEC_STATE_WARNING, "2: first failure -> WARNING");
+  usleep(5000);
+  participant_handle_security_event(&p, SPSEC_SYNC_REFR_AUTH_FAILURE);
+  CHECK(p.state_info.state == SPSEC_STATE_WAITING,
+        "2: no authentication for longer than the hold time -> Security Abort");
+  CHECK(!p.timesync.is_synchronized, "2: WAITING re-runs parameter authentication");
+  CHECK(!p.state_info.alert_flag, "2: alert cleared on leaving WARNING");
+  timer_destroy(&p.timer);
 
-    p.timesync.last_successful = 1000000ULL; // 1 s
-    // Only 5 s of silence - well inside the 15 s window.
-    CHECK(!participant_should_abort_on_sync_failure(&p, 6000000ULL),
-          "5 s of silence: no abort (stray bad frame, not a restart)");
-    // Exactly at the boundary must not trip it either (strict >).
-    CHECK(!participant_should_abort_on_sync_failure(&p, 1000000ULL + WAIT),
-          "exactly at the window boundary: no abort");
-
-    destroy_test_participant(&p);
-  }
-
-  // Silence beyond the window + an unverifiable broadcast means the Sync
-  // role restarted with a new csalt - abort and re-authenticate.
-  printf("Testing failure after the wait window triggers abort...\n");
-  {
-    Participant p;
-    if (init_test_participant(&p))
-      return 1;
-
-    p.timesync.last_successful = 1000000ULL; // 1 s
-    CHECK(participant_should_abort_on_sync_failure(&p, 1000000ULL + WAIT + 1),
-          "just past the window: abort");
-    CHECK(participant_should_abort_on_sync_failure(&p, 60000000ULL),
-          "59 s of silence: abort");
-
-    destroy_test_participant(&p);
-  }
-
-  // ============================================================
-  // Guards.
-  // ============================================================
-  printf("Testing guards (never synced / detection disabled / NULL)...\n");
-  {
-    Participant p;
-    if (init_test_participant(&p))
-      return 1;
-
-    // A node that never synchronized is already in WAITING doing parameter
-    // authentication - there is nothing to abort back to.
-    p.timesync.is_synchronized = false;
-    p.timesync.last_successful = 0;
-    CHECK(!participant_should_abort_on_sync_failure(&p, 60000000ULL),
-          "never synchronized: no abort");
-
-    // wait == 0 disables Sync-restart detection entirely.
-    p.timesync.is_synchronized = true;
-    p.timesync.broadcast_wait_us = 0;
-    CHECK(!participant_should_abort_on_sync_failure(&p, 60000000ULL),
-          "broadcast_wait_us == 0: detection disabled");
-
-    CHECK(!participant_should_abort_on_sync_failure(NULL, 60000000ULL),
-          "NULL participant: no abort, no crash");
-
-    destroy_test_participant(&p);
-  }
-
-  // Verified broadcast refreshes last_successful timestamp.
-  printf("Testing a refreshed last_successful re-arms the window...\n");
-  {
-    Participant p;
-    if (init_test_participant(&p))
-      return 1;
-
-    p.timesync.last_successful = 1000000ULL;
-    CHECK(participant_should_abort_on_sync_failure(&p, 20000000ULL),
-          "stale: would abort");
-
-    // A broadcast verifies at t=20 s and refreshes the mark.
-    p.timesync.last_successful = 20000000ULL;
-    CHECK(!participant_should_abort_on_sync_failure(&p, 20000000ULL),
-          "after a verified broadcast: window re-armed, no abort");
-    CHECK(!participant_should_abort_on_sync_failure(&p, 30000000ULL),
-          "10 s after that broadcast: still inside the window");
-    CHECK(participant_should_abort_on_sync_failure(&p, 36000000ULL),
-          "16 s after that broadcast: stale again, abort");
-
-    destroy_test_participant(&p);
-  }
+  // 3. Re-establishing security counts as a fresh authentication
+  setup_secure(&p);
+  p.warning_state.hold_time_us = 1000;
+  usleep(5000);
+  p.state_info.state = SPSEC_STATE_WAITING;
+  participant_state_transition(&p, SPSEC_EVENT_SECURITY_ESTABLISHED);
+  participant_handle_security_event(&p, SPSEC_SDP_AUTH_FAILURE);
+  CHECK(p.state_info.state == SPSEC_STATE_WARNING,
+        "3: first event after (re)establishing security only enters WARNING");
+  timer_destroy(&p.timer);
 
   if (g_failures) {
     fprintf(stderr, "\n%d sync_restart_recovery check(s) FAILED\n", g_failures);

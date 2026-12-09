@@ -11,16 +11,15 @@
 # included within the root folder of this work.
 #
 
-# Dynamic node removal test: verifies key rotation on remaining nodes.
+# Dynamic node removal: survivors rotate keys and traffic from the revoked node is dropped.
 # Usage: tests/run_e2e_dynamic_leave.sh [--keep] [--log-level LEVEL]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_SRC="$REPO_ROOT/canopens_configurator_python/src"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 PID1=120
 PID2=121
 PID3=122
@@ -105,7 +104,7 @@ start_participant() {
   mkdir -p "$RUNDIR/data_$pid"
   (
     export SPSEC_STORAGE_PATH="$RUNDIR/data_$pid"
-    exec "$PARTICIPANT_BIN" $extra_args -w 3000 -s vcan0 -i "$insec_if" -p "$pid" -l "$LOG_LEVEL" \
+    exec "$PARTICIPANT_BIN" $extra_args -w 12 -s vcan0 -i "$insec_if" -p "$pid" -l "$LOG_LEVEL" \
       > "$RUNDIR/p$pid.log" 2>&1
   ) &
   PIDS[$pid]=$!

@@ -11,8 +11,7 @@
 # included within the root folder of this work.
 #
 
-# High-Density Node Scaling Test (20 nodes)
-#
+# High-density node scaling test (20 nodes).
 # Usage: tests/run_e2e_scale_20nodes.sh [--keep] [--duration SECONDS]
 set -uo pipefail
 
@@ -20,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 NODES=20
 DURATION=60
 KEEP=0
@@ -83,8 +82,14 @@ TSA_PID=$!
 for i in $(seq 1 $((NODES - 1))); do
   pid=$((BASE_ID + i))
   iface_in="vcan$((i + 1))"
-  ip link add dev "$iface_in" type vcan 2>/dev/null || true
-  ip link set up "$iface_in" 2>/dev/null || true
+  if ! ip link show "$iface_in" &>/dev/null; then
+    ip link add dev "$iface_in" type vcan 2>/dev/null || true
+    ip link set up "$iface_in" 2>/dev/null || true
+  fi
+  if ! ip link show "$iface_in" &>/dev/null; then
+    fail "interface $iface_in is missing and cannot be created without privileges (run setup_vcan.sh first)"
+    exit 1
+  fi
   "$PARTICIPANT_BIN" -s vcan0 -i "$iface_in" -p "$pid" -k "$KEYS_FILE" -l info \
     > "$RUNDIR/client_${pid}.log" 2>&1 &
   PIDS[$pid]=$!
@@ -102,9 +107,11 @@ warning=0
 waiting=0
 for pid in "${!PIDS[@]}"; do
   log="$RUNDIR/client_${pid}.log"
-  if grep -q -i "state.*SECURE" "$log" 2>/dev/null; then
+  # Reached SECURE = the exact transition into Secure, not any line that
+  # merely mentions both words (e.g. "Secure -> Waiting").
+  if grep -q "State transition: \(Waiting\|Warning\) -> Secure" "$log" 2>/dev/null; then
     secure=$((secure + 1))
-  elif grep -q -i "state.*WARNING" "$log" 2>/dev/null; then
+  elif grep -q "State transition: .* -> Warning" "$log" 2>/dev/null; then
     warning=$((warning + 1))
   else
     waiting=$((waiting + 1))
@@ -112,8 +119,8 @@ for pid in "${!PIDS[@]}"; do
 done
 log "Final: SECURE=$secure WARNING=$warning WAITING/other=$waiting (of $((NODES - 1)) clients)"
 
-if (( secure == 0 )); then
-  fail "No clients reached SECURE state"
+if (( secure != NODES - 1 )); then
+  fail "Only $secure of $((NODES - 1)) clients reached SECURE state"
 fi
 
 # TSA must stay alive

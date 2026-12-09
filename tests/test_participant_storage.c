@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_participant_storage.c
- * @brief Unit tests for participant_storage_load_all() and participant_storage_delete_key().
- */
+/** @file test_participant_storage.c
+ * @brief Tests for participant_storage_load_all() and participant_storage_delete_key(). */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -58,9 +56,7 @@ static void destroy_test_participant(Participant *p_ptr) {
   timer_destroy(&p_ptr->timer);
 }
 
-/**
- * @brief Helper to clean up all allocated keys and salts in the participant.
- */
+/** Frees all keys and salts allocated in the participant. */
 static void cleanup_participant_keys(Participant *p_ptr) {
   for (int i = 0; i < 4; i++) {
     if (p_ptr->comm_keys.spsec_keys[i] != NULL) {
@@ -72,6 +68,21 @@ static void cleanup_participant_keys(Participant *p_ptr) {
       p_ptr->comm_keys.spsec_salt[i] = NULL;
     }
   }
+}
+
+
+// Install a complete key set (key, salt, Key ID in this order, one session).
+static spsec_ret_t install_set(Participant *p, uint8_t idx, uint8_t *key, uint32_t id) {
+  uint8_t salt[SALT_LEN], idb[4];
+  memset(salt, 0x5A, sizeof(salt));
+  for (int i = 0; i < 4; i++)
+    idb[i] = (uint8_t)(id >> (8 * i));
+  spsec_ret_t ret = apply_key(p, idx, key);
+  if (ret == SPSEC_SUCCESS)
+    ret = apply_salt(p, idx, salt);
+  if (ret == SPSEC_SUCCESS)
+    ret = apply_key_id(p, idx, idb, 4);
+  return ret;
 }
 
 int main(void) {
@@ -102,9 +113,7 @@ int main(void) {
   uint8_t key_buf_a[KEY_LEN];
   uint8_t key_buf_b[KEY_LEN];
 
-  // ============================================================
   // Case 1: Fresh/empty storage
-  // ============================================================
   printf("Case 1: Fresh/empty storage...\n");
   {
     signed char ret = participant_storage_load_all(&p);
@@ -113,9 +122,7 @@ int main(void) {
     CHECK(p.heartbeat.timing == 0, "Case 1: heartbeat.timing remains 0");
   }
 
-  // ============================================================
   // Case 2: Key round-trip (Provisioning key saved by manufacturer and reloaded)
-  // ============================================================
   printf("Case 2: Key round-trip...\n");
   {
     memset(key_buf_a, 0xAB, KEY_LEN);
@@ -142,9 +149,7 @@ int main(void) {
     p.comm_keys.spsec_keys[1] = NULL;
   }
 
-  // ============================================================
   // Case 3: Valid participant_id from storage
-  // ============================================================
   printf("Case 3: Valid participant_id from storage...\n");
   {
     nvol_storage_write_u8("config/participant_id", 42);
@@ -153,9 +158,7 @@ int main(void) {
     CHECK(p.participant_id == 42, "Case 3: participant_id loaded as 42");
   }
 
-  // ============================================================
   // Case 4: Invalid participant_id rejected
-  // ============================================================
   printf("Case 4: Invalid participant_id rejected...\n");
   {
     p.participant_id = 99; // Set to a known value first
@@ -165,18 +168,16 @@ int main(void) {
     CHECK(p.participant_id == 99, "Case 4: participant_id unchanged (invalid 0 rejected)");
   }
 
-  // ============================================================
   // Case 5: Manufacturer reset flag
-  // ============================================================
   printf("Case 5: Manufacturer reset flag...\n");
   {
     // Write two distinct keys (indices 2 and 3)
     memset(key_buf_a, 0xCD, KEY_LEN);
     memset(key_buf_b, 0xEF, KEY_LEN);
 
-    spsec_ret_t ret = apply_key(&p, 2, key_buf_a);
+    spsec_ret_t ret = install_set(&p, 2, key_buf_a, 0x2001);
     CHECK(ret == SPSEC_SUCCESS, "Case 5: apply_key index 2 succeeds");
-    ret = apply_key(&p, 3, key_buf_b);
+    ret = install_set(&p, 3, key_buf_b, 0x3001);
     CHECK(ret == SPSEC_SUCCESS, "Case 5: apply_key index 3 succeeds");
 
     // Free in-memory slots to simulate fresh process
@@ -214,13 +215,11 @@ int main(void) {
     }
   }
 
-  // ============================================================
   // Case 6: participant_storage_delete_key() direct test
-  // ============================================================
   printf("Case 6: participant_storage_delete_key() direct test...\n");
   {
     memset(key_buf_a, 0x12, KEY_LEN);
-    spsec_ret_t ret = apply_key(&p, 3, key_buf_a);
+    spsec_ret_t ret = install_set(&p, 3, key_buf_a, 0x3002);
     CHECK(ret == SPSEC_SUCCESS, "Case 6: apply_key index 3 succeeds");
 
     CHECK(nvol_storage_exists("keys/seed_key") == true,
@@ -239,9 +238,7 @@ int main(void) {
     }
   }
 
-  // ============================================================
   // Case 7: participant_storage_delete_key() edge cases
-  // ============================================================
   printf("Case 7: participant_storage_delete_key() edge cases...\n");
   {
     CHECK(participant_storage_delete_key(NULL, 1) == -1,
@@ -252,9 +249,7 @@ int main(void) {
           "Case 7: key_index 4 returns -1");
   }
 
-  // ============================================================
   // Final cleanup
-  // ============================================================
   cleanup_participant_keys(&p);
   communication_keys_destroy(&p.comm_keys);
   destroy_test_participant(&p);

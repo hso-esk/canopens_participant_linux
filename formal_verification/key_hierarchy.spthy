@@ -12,7 +12,37 @@
 theory key_hierarchy
 begin
 
-/* Tamarin model: SPsec key hierarchy. */
+/*
+ * Configuration sessions and PSK onboarding, on top of the handshake of
+ * microtls.spthy. Sources:
+ *   - key writes: register_validate_key_installation_sequence
+ *     (register_validation.c), apply_key (register_write_apply.c), following
+ *     SPsec201 v1.37 and SPsec302 v1.42 (24-10-2026) §2.3.1:
+ *       Provisioning Key: Device Claim Token ('zero') session, write-once,
+ *                         or out of band by the manufacturer
+ *       Integrator Key:   Provisioning Key session, write-once
+ *       Seed Key:         Integrator Key session only, rewritable
+ *     with the stricter session key policy of the CANopenS paper v3.1
+ *     (ADR 0009): a Provisioning Key session is accepted only while no
+ *     Integrator Key is installed, and the Seed Key opens no session.
+ *   - The Seed Key rule is structural: the Seed Key is stored as !SeedKey,
+ *     which no handshake rule reads, so no_seed_session is proved. The
+ *     Provisioning Key rule is a restriction (ProvisioningClosedAfterIntegrator),
+ *     i.e. an assumption on the Participant's check in session_handshake.c.
+ *     A linear token encoding did not terminate. A Reset to Default, which
+ *     would reopen the Provisioning Key session, is not modeled.
+ *   - write messages: AEAD under the Session Key, nonce = session counter,
+ *     incremented per message and rolled back on failure
+ *     (register_process_write_initiate, register_write_init.c).
+ *     Abstraction: the counter is modeled by what it guarantees against
+ *     replay (the Participant accepts each nonce at most once per Session
+ *     Key); message ordering is not modeled.
+ *
+ * Configurator side: Gen(P, type, key, parentKey) when it generates and
+ * sends a key; Participant side: Installed(P, type, key).
+ * Segmentation, write responses and reads are not modeled (key registers
+ * are never readable).
+ */
 
 functions: hkdf/2, mac/2, aead/4, adec/4
 
@@ -21,17 +51,11 @@ equations: adec(aead(k, n, m, a), k, n, a) = m
 restriction OnlyOnce:
   "All x #i #j. OnlyOnce(x) @i & OnlyOnce(x) @j ==> #i = #j"
 
-/* Devices can be initialized as unprovisioned or provisioned at the factory. */
-rule Device_Unprovisioned:
+/* Every device starts with the public Device Claim Token (all zeros). */
+rule Device:
   [ ] --[ OnlyOnce(<'device', $P>) ]->
-  [ !PSK($P, 'zero', 'zerokey'), !CKey($P, 'zero', 'zerokey'), DeviceUnprov($P) ]
+  [ !PSK($P, 'zero', 'zerokey'), !CKey($P, 'zero', 'zerokey') ]
 
-rule Device_Provisioned:
-  [ Fr(~key) ]
-  --[ Gen($P, 'prov', ~key, 'oob'), Installed($P, 'prov', ~key),
-      OnlyOnce(<'device', $P>), OnlyOnce(<'prov', $P>) ]->
-  [ !PSK($P, 'zero', 'zerokey'), !CKey($P, 'zero', 'zerokey'),
-    !CKey($P, 'prov', ~key), !PSK($P, 'prov', ~key), DeviceProv($P) ]
 /* ---- Handshake (as in microtls.spthy) ---- */
 
 rule C1_ClientHello:
@@ -55,7 +79,7 @@ rule C3_VerifyServerFinished:
 
 rule S1_ServerHello:
   [ In(<'hello', $P, ks, rndA>), !PSK($P, ks, psk), Fr(~rndB) ]
-  -->
+  --[ SessOpen($P, ks) ]->
   [ St_S1($P, ks, psk, rndA, ~rndB), Out(<'shello', $P, ~rndB>) ]
 
 rule S2_VerifyClientFinished:
@@ -67,56 +91,59 @@ rule S2_VerifyClientFinished:
   -->
   [ !PSess(P, ks, k), Out(<'sfin', P, tagS>) ]
 
-/* Provisioning Key cannot be written via protocol (register_check_access
-   returns SPSEC_ERROR_REGISTER_ACCESS_DENIED for 21h). It is only loaded
-   out-of-band at the factory as modeled by Device_Provisioned. */
+/* Provisioning in a trusted environment (e.g. factory line): the key
+   reaches device and Configurator without crossing the bus. */
+rule ProvisionOutOfBand:
+  [ Fr(~key) ]
+  --[ Gen($P, 'prov', ~key, 'oob'), Installed($P, 'prov', ~key),
+      OnlyOnce(<'prov', $P>) ]->
+  [ !CKey($P, 'prov', ~key), !PSK($P, 'prov', ~key) ]
 
 /* ---- Configurator: generate and write a child key ---- */
 
-/* Rule 1 & 5: When unprovisioned, Integrator Key can be written via Zero-Key session */
-rule C_WriteIntegrator_Zero:
+rule C_WriteProvisioning:
   [ !CSess(P, 'zero', psk, k), Fr(~key), Fr(~n) ]
-  --[ Gen(P, 'integ', ~key, psk), InBandZeroOnboarding(P) ]->
-  [ !CKey(P, 'integ', ~key),
-    Out(<'write', P, ~n, aead(k, ~n, <'integ', ~key>, <'wr', P>)>) ]
+  --[ Gen(P, 'prov', ~key, psk), InBandProv(P) ]->
+  [ !CKey(P, 'prov', ~key),
+    Out(<'write', P, ~n, aead(k, ~n, <'prov', ~key>, <'wr', P>)>) ]
 
-/* Rule 4: When provisioned, Integrator Key is installed via Provisioning session */
-rule C_WriteIntegrator_Prov:
+rule C_WriteIntegrator:
   [ !CSess(P, 'prov', psk, k), Fr(~key), Fr(~n) ]
   --[ Gen(P, 'integ', ~key, psk) ]->
   [ !CKey(P, 'integ', ~key),
     Out(<'write', P, ~n, aead(k, ~n, <'integ', ~key>, <'wr', P>)>) ]
-/* Rule 2: Seed Key requires Integrator Key session */
+
 rule C_WriteSeed:
   [ !CSess(P, 'integ', psk, k), Fr(~key), Fr(~n) ]
   --[ Gen(P, 'seed', ~key, psk) ]->
-  [ Out(<'write', P, ~n, aead(k, ~n, <'seed', ~key>, <'wr', P>)>) ]
+  [ !CKey(P, 'seed', ~key),
+    Out(<'write', P, ~n, aead(k, ~n, <'seed', ~key>, <'wr', P>)>) ]
 
 /* ---- Participant: access policy of register_check_access ---- */
 
-/* Rule 1 & 5: Unprovisioned node accepts Integrator Key via Zero-Key session (write-once) */
-rule P_InstallIntegrator_Zero:
-  [ DeviceUnprov(P), !PSess(P, 'zero', k),
-    In(<'write', P, n, aead(k, n, <'integ', key>, <'wr', P>)>) ]
+rule P_InstallProvisioning:
+  [ !PSess(P, 'zero', k), In(<'write', P, n, aead(k, n, <'prov', key>, <'wr', P>)>) ]
+  --[ Installed(P, 'prov', key), OnlyOnce(<'prov', P>), AcceptOnce(<k, n>) ]->
+  [ !PSK(P, 'prov', key) ]
+
+rule P_InstallIntegrator:
+  [ !PSess(P, 'prov', k), In(<'write', P, n, aead(k, n, <'integ', key>, <'wr', P>)>) ]
   --[ Installed(P, 'integ', key), OnlyOnce(<'integ', P>), AcceptOnce(<k, n>) ]->
   [ !PSK(P, 'integ', key) ]
 
-/* Rule 4: Provisioned node accepts Integrator Key via Prov session */
-rule P_InstallIntegrator_Prov:
-  [ DeviceProv(P), !PSess(P, 'prov', k),
-    In(<'write', P, n, aead(k, n, <'integ', key>, <'wr', P>)>) ]
-  --[ Installed(P, 'integ', key), OnlyOnce(<'integ', P>), AcceptOnce(<k, n>) ]->
-  [ !PSK(P, 'integ', key) ]
-
-/* Rule 2: Seed Key can only be written via Integrator Key session */
 rule P_InstallSeed:
-  [ !PSess(P, 'integ', k),
-    In(<'write', P, n, aead(k, n, <'seed', key>, <'wr', P>)>) ]
-  --[ Installed(P, 'seed', key), OnlyOnce(<'seed', P>), AcceptOnce(<k, n>) ]->
-  [ ]
+  [ !PSess(P, 'integ', k), In(<'write', P, n, aead(k, n, <'seed', key>, <'wr', P>)>) ]
+  --[ Installed(P, 'seed', key), AcceptOnce(<k, n>) ]->
+  [ !SeedKey(P, key) ]
 
 restriction AcceptOnce:
   "All x #i #j. AcceptOnce(x) @i & AcceptOnce(x) @j ==> #i = #j"
+
+/* A Provisioning Key session is accepted only while no Integrator Key is
+   installed (session_handshake.c, ADR 0009). */
+restriction ProvisioningClosedAfterIntegrator:
+  "All P #i #j key.
+     SessOpen(P, 'prov') @i & Installed(P, 'integ', key) @j ==> #i < #j"
 
 /* === Lemmas === */
 
@@ -128,24 +155,43 @@ lemma executable:
      (Ex p1 #g1. Gen(P, 'seed', seed, p1) @g1) &
      not (Ex #x. K(prov) @x)"
 
+/* The Seed Key opens no session (handshake with key selector 13 refused). */
+lemma no_seed_session:
+  "not (Ex P #i. SessOpen(P, 'seed') @i)"
+
+/* The Seed Key is only ever written in an Integrator Key session, so an
+   Integrator Key is installed before any Seed Key. */
+lemma seed_requires_integrator:
+  "All P key #i. Installed(P, 'seed', key) @i
+     ==> (Ex ik #j. Installed(P, 'integ', ik) @j & #j < #i)"
+
+/* Sanity check of the restriction ProvisioningClosedAfterIntegrator, not
+   an independent result: a Provisioning Key session cannot follow the
+   Integrator Key installation. */
+lemma provisioning_session_closed_after_integrator:
+  "All P key #i #j. Installed(P, 'integ', key) @i & SessOpen(P, 'prov') @j
+     ==> #j < #i"
+
 /* Expected attack (trust on first use): anyone can install the
-   Integrator Key of an unprovisioned device in a Zero-Key session. */
-lemma attack_TOFU_integrator_key:
+   Provisioning Key of an unprovisioned device. */
+lemma attack_TOFU_provisioning_key:
   exists-trace
-  "Ex P key #i #j. Installed(P, 'integ', key) @i & K(key) @j &
-     not (Ex psk #g. Gen(P, 'integ', key, psk) @g)"
+  "Ex P key #i #j. Installed(P, 'prov', key) @i & K(key) @j &
+     not (Ex psk #g. Gen(P, 'prov', key, psk) @g)"
 
-/* Expected attack: passive eavesdropper learns Zero-Key protected Integrator Key. */
-lemma attack_integrator_key_eavesdropped:
+/* Expected attack: a Provisioning Key sent by an honest Configurator is
+   protected only by the public Zero Key, so a passive eavesdropper
+   learns it. Provisioning needs a trusted environment. */
+lemma attack_provisioning_key_eavesdropped:
   exists-trace
-  "Ex P key #i #j. Gen(P, 'integ', key, 'zerokey') @i & K(key) @j"
+  "Ex P key #i #j. Gen(P, 'prov', key, 'zerokey') @i & K(key) @j"
 
-/* With the Provisioning Key delivered out of band (factory),
-   Integrator and Seed Keys stay secret. */
+/* With the Provisioning Key delivered out of band (no in-band Zero-Key
+   provisioning of P), Integrator and Seed Keys stay secret. */
 lemma child_key_secrecy:
   "All P t key parent #i.
      Gen(P, t, key, parent) @i & not (t = 'prov') &
-     not (Ex #z. InBandZeroOnboarding(P) @z)
+     not (Ex #z. InBandProv(P) @z)
      ==> not (Ex #j. K(key) @j)"
 
 /* Same assumption: every Integrator/Seed Key installed at P was generated
@@ -154,7 +200,7 @@ lemma child_key_origin:
   "All P t key #i.
      Installed(P, t, key) @i & not (t = 'prov') &
      (Ex pk #o. Gen(P, 'prov', pk, 'oob') @o) &
-     not (Ex #z. InBandZeroOnboarding(P) @z)
+     not (Ex #z. InBandProv(P) @z)
      ==> (Ex parent #j. Gen(P, t, key, parent) @j & #j < #i)"
 
 /* Same assumption: each honest key write is installed at most once. */
@@ -162,13 +208,13 @@ lemma child_key_no_replay:
   "All P t key parent pk #i #j #g #o.
      Installed(P, t, key) @i & Installed(P, t, key) @j &
      Gen(P, t, key, parent) @g & Gen(P, 'prov', pk, 'oob') @o &
-     not (t = 'prov') & not (Ex #z. InBandZeroOnboarding(P) @z)
+     not (t = 'prov') & not (Ex #z. InBandProv(P) @z)
      ==> #i = #j"
 
-/* Expected attack: with in-band Zero-Key onboarding, an eavesdropper
+/* Expected attack: with in-band Zero-Key provisioning, an eavesdropper
    also learns the child keys (Seed Key included). */
-lemma attack_seed_key_after_zero_key_onboarding:
+lemma attack_seed_key_after_inband_provisioning:
   exists-trace
-  "Ex P key parent #i #j. Gen(P, 'seed', key, parent) @i & K(key) @j &
-     (Ex #z. InBandZeroOnboarding(P) @z)"
+  "Ex P key parent #i #j. Gen(P, 'seed', key, parent) @i & K(key) @j"
+
 end

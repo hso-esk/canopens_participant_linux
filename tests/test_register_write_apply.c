@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_register_write_apply.c
- * @brief Unit tests for apply_key(), apply_salt(), apply_key_id() functions.
- */
+/** @file test_register_write_apply.c
+ * @brief Unit tests for apply_key(), apply_salt(), apply_key_id() functions. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -57,9 +55,7 @@ static void destroy_test_participant(Participant *p_ptr) {
   timer_destroy(&p_ptr->timer);
 }
 
-/**
- * @brief Encode a 32-bit key_id into a little-endian byte array.
- */
+/** Encodes a 32-bit key_id as little-endian bytes. */
 static void encode_key_id_le(uint32_t key_id, uint8_t data_ptr[4]) {
   data_ptr[0] = (uint8_t)(key_id & 0xFF);
   data_ptr[1] = (uint8_t)((key_id >> 8) & 0xFF);
@@ -67,9 +63,7 @@ static void encode_key_id_le(uint32_t key_id, uint8_t data_ptr[4]) {
   data_ptr[3] = (uint8_t)((key_id >> 24) & 0xFF);
 }
 
-/**
- * @brief Helper to clean up all allocated keys and salts in the participant.
- */
+/** Frees all keys and salts allocated in the participant. */
 static void cleanup_participant_keys(Participant *p_ptr) {
   for (int i = 0; i < 4; i++) {
     if (p_ptr->comm_keys.spsec_keys[i] != NULL) {
@@ -85,189 +79,100 @@ static void cleanup_participant_keys(Participant *p_ptr) {
 
 int main(void) {
   configure_logging("CRITICAL");
-
-  // Initialize nvol_storage at top of main()
-  if (nvol_storage_init("./test_register_write_apply_data", false) < 0) {
-    fprintf(stderr, "Failed to initialize nvol_storage\n");
-    return 1;
-  }
+  const char *data_dir = "/tmp/spsec_test_write_apply";
+  char cmd[128];
+  snprintf(cmd, sizeof(cmd), "rm -rf %s", data_dir);
+  cleanup_data_dir(cmd);
+  nvol_storage_init(data_dir, true);
 
   Participant p;
-  if (init_test_participant(&p) != 0) {
-    nvol_storage_cleanup();
-    cleanup_data_dir("rm -rf ./test_register_write_apply_data");
+  if (init_test_participant(&p) != 0)
     return 1;
-  }
 
-  // Initialize communication keys (zero key and zero salt)
-  if (communication_keys_init(&p.comm_keys) != 0) {
-    fprintf(stderr, "communication_keys_init failed\n");
-    destroy_test_participant(&p);
-    nvol_storage_cleanup();
-    cleanup_data_dir("rm -rf ./test_register_write_apply_data");
-    return 1;
-  }
+  uint8_t key[KEY_LEN], salt[SALT_LEN], id[4];
+  memset(key, 0xA5, sizeof(key));
+  memset(salt, 0x5A, sizeof(salt));
 
-  uint8_t test_key[KEY_LEN];
-  uint8_t test_salt[SALT_LEN];
-
-  // ============================================================
-  // A. apply_key() tests
-  // ============================================================
-
-  // Case 1: Fresh slot (index 3, seed, no write-once) -> SPSEC_SUCCESS,
-  // slot non-NULL, key_id is 0
-  printf("Testing apply_key() Case 1: Fresh slot (index 3, seed)...\n");
-  memset(test_key, 0xAA, KEY_LEN);
+  // Case 1: apply_key and apply_salt only stage the material (SPsec302 v1.42
+  // §2.3.1): nothing is stored or active before the Key ID write.
   {
-    spsec_ret_t ret = apply_key(&p, 3, test_key);
-    CHECK(ret == SPSEC_SUCCESS, "Case 1: apply_key returns SPSEC_SUCCESS");
-    CHECK(p.comm_keys.spsec_keys[3] != NULL, "Case 1: slot is non-NULL");
-    CHECK(p.comm_keys.spsec_keys[3]->key_id == 0, "Case 1: key_id is 0 (default)");
-    // Verify key material was stored
-    CHECK(memcmp(spseckey_get_key(p.comm_keys.spsec_keys[3]), test_key, KEY_LEN) == 0,
-          "Case 1: key material matches");
+    CHECK(apply_key(&p, 3, key) == SPSEC_SUCCESS, "Case 1: apply_key returns SPSEC_SUCCESS");
+    CHECK(p.comm_keys.spsec_keys[3] == NULL, "Case 1: no key slot before the Key ID");
+    CHECK(p.session.key_set_written[3] == 0x01, "Case 1: key recorded for this session");
+    CHECK(apply_salt(&p, 3, salt) == SPSEC_SUCCESS, "Case 1: apply_salt returns SPSEC_SUCCESS");
+    CHECK(p.comm_keys.spsec_salt[3] == NULL, "Case 1: no salt slot before the Key ID");
+    CHECK(p.session.key_set_written[3] == 0x03, "Case 1: key and salt recorded");
   }
-  // Clean up seed key for next test
-  spseckey_free(p.comm_keys.spsec_keys[3]);
-  p.comm_keys.spsec_keys[3] = NULL;
 
-  // Case 2: Index 1 (provisioning) disallowed via protocol -> SPSEC_ERROR_REGISTER_ACCESS_DENIED
-  printf("Testing apply_key() Case 2: Index 1 (provisioning) disallowed via protocol...\n");
-  memset(test_key, 0xBB, KEY_LEN);
+  // Case 2: every key index 1-3 stages; other indexes are rejected.
   {
-    spsec_ret_t ret = apply_key(&p, 1, test_key);
-    CHECK(ret == SPSEC_ERROR_REGISTER_ACCESS_DENIED, "Case 2: returns SPSEC_ERROR_REGISTER_ACCESS_DENIED");
-    CHECK(p.comm_keys.spsec_keys[1] == NULL, "Case 2: slot remains NULL");
+    CHECK(apply_key(&p, 1, key) == SPSEC_SUCCESS, "Case 2: Provisioning key staged");
+    CHECK(apply_key(&p, 0, key) == SPSEC_ERROR_INVALID_ARGUMENT,
+          "Case 2: index 0 (Device Claim Token) rejected");
+    CHECK(apply_key(&p, 4, key) == SPSEC_ERROR_INVALID_ARGUMENT, "Case 2: index 4 rejected");
+    memset(p.session.key_set_written, 0, sizeof(p.session.key_set_written));
+    apply_key(&p, 3, key);
+    apply_salt(&p, 3, salt);
   }
 
-  // Case 3: Index 2 (integrator), same already-set pattern -> SPSEC_ERROR_KEY_ALREADY_SET.
-  printf("Testing apply_key() Case 3: Index 2 (integrator) write-once...\n");
-  memset(test_key, 0xDD, KEY_LEN);
+  // Case 5: apply_key_id with the wrong length.
   {
-    // First write
-    spsec_ret_t ret = apply_key(&p, 2, test_key);
-    CHECK(ret == SPSEC_SUCCESS, "Case 3a: first write returns SPSEC_SUCCESS");
-    CHECK(p.comm_keys.spsec_keys[2] != NULL, "Case 3a: slot is non-NULL");
-
-    // Arm write-once by setting a non-INVALID, non-RESERVED key_id
-    p.comm_keys.spsec_keys[2]->key_id = 0xDEADBEEF;
-
-    // Second write should fail when Prov Key is not installed
-    memset(test_key, 0xEE, KEY_LEN);
-    ret = apply_key(&p, 2, test_key);
-    CHECK(ret == SPSEC_ERROR_KEY_ALREADY_SET, "Case 3b: second write returns SPSEC_ERROR_KEY_ALREADY_SET");
+    CHECK(apply_key_id(&p, 3, id, 3) == SPSEC_ERROR_INVALID_ARGUMENT,
+          "Case 5: wrong data_len returns SPSEC_ERROR_INVALID_ARGUMENT");
   }
 
-  // Case 3c: Index 2 (integrator) when Provisioning Key IS installed -> rewrite allowed (Rule 4)
-  printf("Testing apply_key() Case 3c: Index 2 with Provisioning Key installed allows rewrite...\n");
+  // Case 6: Key ID 0 and FFFFFFFFh are not valid IDs.
   {
-    uint8_t prov_key[KEY_LEN];
-    memset(prov_key, 0x11, KEY_LEN);
-    p.comm_keys.spsec_keys[1] = spseckey_new(0x11111111u, prov_key);
-
-    // With Prov Key installed, writing Integrator Key succeeds even if already set
-    memset(test_key, 0x99, KEY_LEN);
-    spsec_ret_t ret = apply_key(&p, 2, test_key);
-    CHECK(ret == SPSEC_SUCCESS, "Case 3c: rewrite succeeds when Prov Key is installed");
-    CHECK(memcmp(spseckey_get_key(p.comm_keys.spsec_keys[2]), test_key, KEY_LEN) == 0,
-          "Case 3c: new key material stored");
-
-    // Clean up prov key
-    spseckey_free(p.comm_keys.spsec_keys[1]);
-    p.comm_keys.spsec_keys[1] = NULL;
+    encode_key_id_le(0, id);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_ERROR_KEY_INVALID_ID,
+          "Case 6: key_id 0 returns SPSEC_ERROR_KEY_INVALID_ID");
+    encode_key_id_le(0xFFFFFFFF, id);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_ERROR_KEY_INVALID_ID,
+          "Case 6: key_id FFFFFFFFh returns SPSEC_ERROR_KEY_INVALID_ID");
   }
-  // Clean up
-  spseckey_free(p.comm_keys.spsec_keys[2]);
-  p.comm_keys.spsec_keys[2] = NULL;
 
-  // ============================================================
-  // B. apply_salt() tests
-  // ============================================================
-
-  // Case 4: Fresh slot -> SPSEC_SUCCESS, slot non-NULL.
-  // Overwrite same slot -> SPSEC_SUCCESS, verify new bytes via spsecsalt_get_salt()
-  printf("Testing apply_salt() Case 4: Fresh slot and overwrite...\n");
-  memset(test_salt, 0x11, SALT_LEN);
+  // Case 7: a valid Key ID after key and salt stores and activates the set.
   {
-    // Fresh slot
-    spsec_ret_t ret = apply_salt(&p, 3, test_salt);
-    CHECK(ret == SPSEC_SUCCESS, "Case 4a: fresh slot returns SPSEC_SUCCESS");
-    CHECK(p.comm_keys.spsec_salt[3] != NULL, "Case 4a: slot is non-NULL");
-    CHECK(memcmp(spsecsalt_get_salt(p.comm_keys.spsec_salt[3]), test_salt, SALT_LEN) == 0,
-          "Case 4a: salt material matches");
-
-    // Overwrite same slot
-    memset(test_salt, 0x22, SALT_LEN);
-    ret = apply_salt(&p, 3, test_salt);
-    CHECK(ret == SPSEC_SUCCESS, "Case 4b: overwrite returns SPSEC_SUCCESS");
-    CHECK(memcmp(spsecsalt_get_salt(p.comm_keys.spsec_salt[3]), test_salt, SALT_LEN) == 0,
-          "Case 4b: new salt material verified via spsecsalt_get_salt()");
+    encode_key_id_le(0x12345678, id);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_SUCCESS, "Case 7: returns SPSEC_SUCCESS");
+    CHECK(p.comm_keys.spsec_keys[3] != NULL && p.comm_keys.spsec_keys[3]->key_id == 0x12345678,
+          "Case 7: key_id stored");
+    CHECK(memcmp(p.comm_keys.spsec_keys[3]->key, key, KEY_LEN) == 0, "Case 7: key material stored");
+    CHECK(memcmp(spsecsalt_get_salt(p.comm_keys.spsec_salt[3]), salt, SALT_LEN) == 0,
+          "Case 7: salt stored");
+    CHECK(p.session.key_set_written[3] == 0, "Case 7: staging flags cleared");
+    CHECK(nvol_storage_exists("keys/seed_key"), "Case 7: key persisted");
   }
-  // Clean up
-  spsecsalt_free(p.comm_keys.spsec_salt[3]);
-  p.comm_keys.spsec_salt[3] = NULL;
 
-  // ============================================================
-  // C. apply_key_id() tests
-  // ============================================================
-
-  // Case 5: Wrong data_len (3 instead of 4) -> SPSEC_ERROR_INVALID_ARGUMENT, no mutation
-  printf("Testing apply_key_id() Case 5: Wrong data_len...\n");
+  // Case 8: a Key ID without key and salt in this session is 0Ah, nothing changes.
   {
-    uint8_t data[3] = {0x78, 0x56, 0x34}; // truncated
-    spsec_ret_t ret = apply_key_id(&p, 3, data, 3);
-    CHECK(ret == SPSEC_ERROR_INVALID_ARGUMENT, "Case 5: returns SPSEC_ERROR_INVALID_ARGUMENT");
-    CHECK(p.comm_keys.spsec_keys[3] == NULL, "Case 5: no mutation (slot still NULL)");
+    encode_key_id_le(0x0BADBEEF, id);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_ERROR_KEY_SET_INCOMPLETE,
+          "Case 8: returns SPSEC_ERROR_KEY_SET_INCOMPLETE");
+    CHECK(p.comm_keys.spsec_keys[3]->key_id == 0x12345678, "Case 8: key_id unchanged");
+    apply_key(&p, 3, key);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_ERROR_KEY_SET_INCOMPLETE,
+          "Case 8: key without salt: still 0Ah");
   }
 
-  // Case 6: key_id all zeros (SPSEC_KEY_ID_INVALID) -> SPSEC_ERROR_KEY_INVALID_ID
-  printf("Testing apply_key_id() Case 6: key_id all zeros (INVALID)...\n");
+  // Case 9: rewriting the set replaces key, salt and Key ID together.
   {
-    uint8_t data[4];
-    encode_key_id_le(SPSEC_KEY_ID_INVALID, data); // 0x00000000
-    spsec_ret_t ret = apply_key_id(&p, 3, data, 4);
-    CHECK(ret == SPSEC_ERROR_KEY_INVALID_ID, "Case 6: returns SPSEC_ERROR_KEY_INVALID_ID");
-    CHECK(p.comm_keys.spsec_keys[3] == NULL, "Case 6: no mutation (slot still NULL)");
+    uint8_t key2[KEY_LEN], salt2[SALT_LEN];
+    memset(key2, 0x3C, sizeof(key2));
+    memset(salt2, 0x77, sizeof(salt2));
+    apply_key(&p, 3, key2);
+    apply_salt(&p, 3, salt2);
+    encode_key_id_le(0x22223333, id);
+    CHECK(apply_key_id(&p, 3, id, 4) == SPSEC_SUCCESS, "Case 9: rewrite succeeds");
+    CHECK(p.comm_keys.spsec_keys[3]->key[0] == 0x3C && p.comm_keys.spsec_keys[3]->key_id == 0x22223333 &&
+              memcmp(spsecsalt_get_salt(p.comm_keys.spsec_salt[3]), salt2, SALT_LEN) == 0,
+          "Case 9: key, salt and Key ID replaced together");
   }
 
-  // Case 7: Valid key_id (0x12345678, little-endian encode) on fresh slot (index 3)
-  // -> SPSEC_SUCCESS, slot's key_id becomes 0x12345678
-  printf("Testing apply_key_id() Case 7: Valid key_id on fresh slot...\n");
-  {
-    uint8_t data[4];
-    encode_key_id_le(0x12345678, data);
-    spsec_ret_t ret = apply_key_id(&p, 3, data, 4);
-    CHECK(ret == SPSEC_SUCCESS, "Case 7: returns SPSEC_SUCCESS");
-    CHECK(p.comm_keys.spsec_keys[3] != NULL, "Case 7: slot is non-NULL");
-    CHECK(p.comm_keys.spsec_keys[3]->key_id == 0x12345678,
-          "Case 7: slot's key_id becomes 0x12345678");
-    // Key material should be zero (initialized with zero_key)
-    uint8_t zero_key[KEY_LEN] = {0};
-    CHECK(memcmp(spseckey_get_key(p.comm_keys.spsec_keys[3]), zero_key, KEY_LEN) == 0,
-          "Case 7: key material is zero-initialized");
-  }
-  // Clean up
-  spseckey_free(p.comm_keys.spsec_keys[3]);
-  p.comm_keys.spsec_keys[3] = NULL;
-
-  // Case 8: Index 1 key ID disallowed via protocol -> SPSEC_ERROR_REGISTER_ACCESS_DENIED
-  printf("Testing apply_key_id() Case 8: Index 1 disallowed via protocol...\n");
-  {
-    uint8_t data[4];
-    encode_key_id_le(0x87654321, data);
-    spsec_ret_t ret = apply_key_id(&p, 1, data, 4);
-    CHECK(ret == SPSEC_ERROR_REGISTER_ACCESS_DENIED, "Case 8: returns SPSEC_ERROR_REGISTER_ACCESS_DENIED");
-  }
-
-  // ============================================================
-  // Final cleanup
-  // ============================================================
   cleanup_participant_keys(&p);
-  communication_keys_destroy(&p.comm_keys);
   destroy_test_participant(&p);
   nvol_storage_cleanup();
-  cleanup_data_dir("rm -rf ./test_register_write_apply_data");
+  cleanup_data_dir(cmd);
 
   if (g_failures) {
     fprintf(stderr, "\n%d register_write_apply check(s) FAILED\n", g_failures);

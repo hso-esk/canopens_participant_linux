@@ -9,8 +9,8 @@
  * included within the root folder of this work.
  */
 
-// Regression tests for the timer backward-jump guard. The clock starts
-// Initial time-sync jump from CSPRNG seed is accepted.
+// Tests for the timer backward-jump guard: the first time sync is accepted despite jumping backward from the
+// random initial clock; later backward jumps count as rollback.
 
 #include "spsec_common.h"
 #include "timer.h"
@@ -53,7 +53,7 @@ int main(void) {
   printf("initial (random) timestamp = %llu\n",
          (unsigned long long)le_to_u64(initial));
 
-  // First authoritative timestamp set is accepted regardless of init value.
+  // First authoritative set: a small timestamp far below the random init must still be accepted.
   uint8_t first[8];
   u64_to_le(1000000ULL, first); // 100 s at 0.1 ms ticks
   CHECK(timer_set_timestamp(&t, first) == 0, "first sync accepted");

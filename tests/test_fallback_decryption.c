@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_fallback_decryption.c
- * @brief Tests AppData decryption and rolling key fallback across epochs.
- */
+/** @file test_fallback_decryption.c
+ * @brief Tests AppData decryption and rolling key fallback across epochs. */
 
 #include "crypto.h"
 #include "keys.h"
@@ -77,7 +75,7 @@ static void test_preferred_key_success(void) {
 
   uint32_t can_id = 0x181;
   uint8_t payload[] = {0x11, 0x22, 0x33, 0x44};
-  uint8_t padded_payload[8] = {0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x00, 0x00};
+  uint8_t padded_payload[8] = {0x11, 0x22, 0x33, 0x44, 0xFF, 0xFF, 0xFF, 0xFF};
   uint8_t padding_size = 4;
 
   /* Build AAD: [CAN_ID:4 | unpadded_len:1] */
@@ -99,9 +97,11 @@ static void test_preferred_key_success(void) {
   uint8_t tag[AUTH_TAG_SIZE];
   CHECK(crypto_handler_set_context(&p.crypto_handler, p.comm_keys.even_key,
                                    nonce, 12, AUTH_TAG_SIZE) == SPSEC_SUCCESS, "ctx set");
+  /* Only the data is encrypted; the FFh padding stays plaintext (D1) */
   CHECK(crypto_handler_encrypt_with_assoc_data(
-            &p.crypto_handler, padded_payload, sizeof(padded_payload),
+            &p.crypto_handler, padded_payload, sizeof(payload),
             ciphertext, tag, aad, sizeof(aad)) == SPSEC_SUCCESS, "encrypt");
+  memset(ciphertext + sizeof(payload), 0xFF, padding_size);
 
   /* Wire trailer timestamp: [padding:4 | ts_lsb:12] (8 bytes buffer for spsecappdata_new) */
   uint8_t trailer_ts[8] = {0};
@@ -154,7 +154,7 @@ static void test_fallback_key_success(void) {
 
   uint32_t can_id = 0x200;
   uint8_t payload[] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
-  uint8_t padded_payload[8] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x00, 0x00, 0x00};
+  uint8_t padded_payload[8] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0xFF, 0xFF};
   uint8_t padding_size = 3;
 
   /* Encrypt using packet's key */
@@ -175,9 +175,11 @@ static void test_fallback_key_success(void) {
   uint8_t tag[AUTH_TAG_SIZE];
   CHECK(crypto_handler_set_context(&p.crypto_handler, packet_odd_key,
                                    nonce, 12, AUTH_TAG_SIZE) == SPSEC_SUCCESS, "ctx set");
+  /* Only the data is encrypted; the FFh padding stays plaintext (D1) */
   CHECK(crypto_handler_encrypt_with_assoc_data(
-            &p.crypto_handler, padded_payload, sizeof(padded_payload),
+            &p.crypto_handler, padded_payload, sizeof(payload),
             ciphertext, tag, aad, sizeof(aad)) == SPSEC_SUCCESS, "encrypt");
+  memset(ciphertext + sizeof(payload), 0xFF, padding_size);
 
   uint8_t trailer_ts[8] = {0};
   uint16_t lsb = (uint16_t)(packet_ts[0] | ((packet_ts[1] & 0x0F) << 8));

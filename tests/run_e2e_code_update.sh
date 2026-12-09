@@ -11,18 +11,16 @@
 # included within the root folder of this work.
 #
 
-# End-to-end test for multi-segment code update transfer (register 0x92).
-#
+# End-to-end test for multi-segment code update transfer (register D2h, manufacturer-specific).
 # Usage: tests/run_e2e_code_update.sh [--keep] [--log-level LEVEL]
 
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_SRC="$REPO_ROOT/canopens_configurator_python/src"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 TARGET_PID=120
 
 KEEP=0
@@ -133,7 +131,8 @@ else
   add_check "device provisions through the ladder" FAIL
 fi
 
-# Build 4096-byte image with known byte pattern in 128 32-byte segments.
+# 4096-byte image, byte i = i & 0xFF: 74 segments (73 x 56 bytes, SPsec302 v1.44 §6.3 maximum, + 8 bytes).
+# The fixed pattern shows the file is the concatenation, not one truncated segment.
 python3 -c "
 import sys
 sys.stdout.buffer.write(bytes(i & 0xFF for i in range(4096)))
@@ -144,7 +143,7 @@ IMAGE_LEN="$(wc -c < "$RUNDIR/image.bin")"
   && add_check "image fixture is exactly 4096 bytes" PASS \
   || add_check "image fixture is 4096 bytes (got $IMAGE_LEN)" FAIL
 
-log "uploading 4096-byte image to 92h"
+log "uploading 4096-byte image to D2h"
 cli code-update "$TARGET_PID" --file "$RUNDIR/image.bin" --key integrator \
   > "$RUNDIR/upload.log" 2>&1
 upload_rc=$?
@@ -153,7 +152,7 @@ grep -q "Image stored" "$RUNDIR/upload.log" \
   || { add_check "code-update CLI reports success" FAIL; cat "$RUNDIR/upload.log" >&2; }
 STORED_FILE="$RUNDIR/data/${TARGET_PID}/code_update/update_file.bin"
 [[ ! -f "$STORED_FILE" ]] && STORED_FILE="$RUNDIR/data_${TARGET_PID}/code_update/update_file.bin"
-# failed) or be only 32 bytes (last segment only).
+# The stored file must be the whole image, not only the last segment.
 if [[ -f "$STORED_FILE" ]]; then
   # Bin format: 1 byte on disk per byte of plaintext.
   stored_size="$(wc -c < "$STORED_FILE")"
@@ -168,18 +167,19 @@ if [[ -f "$STORED_FILE" ]]; then
 else
   add_check "participant wrote code_update/update_file" FAIL
 fi
-# Verify exactly one file-save log and 127 segment accepted lines.
+# Expect exactly one "Code update file saved to storage" line and 73 "segment accepted" lines,
+# never one file-save line per segment.
 save_count="$(grep -c 'Code update file saved to storage' "$RUNDIR/p$TARGET_PID.log" || true)"
 [[ "$save_count" -eq 1 ]] \
   && add_check "storage written exactly once (got $save_count)" PASS \
   || add_check "storage written exactly once (got $save_count)" FAIL
 
-segment_count="$(grep -c '92h segment accepted' "$RUNDIR/p$TARGET_PID.log" || true)"
-# 127 partial segments acknowledged + 1 final = 128 segments. The
-# "segment accepted" log fires only for partial segments (accum_len < total).
-[[ "$segment_count" -eq 127 ]] \
-  && add_check "127 partial segments acknowledged (got $segment_count)" PASS \
-  || add_check "127 partial segments acknowledged (got $segment_count)" FAIL
+segment_count="$(grep -c 'D2h segment accepted' "$RUNDIR/p$TARGET_PID.log" || true)"
+# 73 partial segments acknowledged + 1 final = 74 segments of up to 56
+# bytes. The "segment accepted" log fires only for partial segments.
+[[ "$segment_count" -eq 73 ]] \
+  && add_check "73 partial segments acknowledged (got $segment_count)" PASS \
+  || add_check "73 partial segments acknowledged (got $segment_count)" FAIL
 
 # The participant must still be running cleanly.
 kill -0 "$PARTICIPANT_PID" 2>/dev/null \

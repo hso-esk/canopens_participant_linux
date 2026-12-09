@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_warning_hold_time.c
- * @brief Unit tests for participant_check_warning_state_hold_time() function.
- */
+/** @file test_warning_hold_time.c
+ * @brief Unit tests for participant_check_warning_state_hold_time() function. */
 
 #include "spsec_common.h"
 #include "participant.h"
@@ -60,7 +58,6 @@ int main(void) {
 
   // Case 1: Non-WARNING state returns 0 without changing state
   p.state_info.state = SPSEC_STATE_SECURE;
-  p.warning_state.event_occurred = true;
   p.warning_state.entry_time = 0;
   p.warning_state.hold_time_us = 1;
   {
@@ -68,16 +65,14 @@ int main(void) {
     CHECK(ret == 0, "Case 1: non-WARNING state returns 0");
     CHECK(p.state_info.state == SPSEC_STATE_SECURE,
           "Case 1: state_info.state stays SECURE");
-    CHECK(p.warning_state.event_occurred == true,
-          "Case 1: warning_state.event_occurred unchanged (still true)");
   }
 
   // Case 2: Hold time not yet elapsed, remain in WARNING
   p.state_info.state = SPSEC_STATE_WARNING;
   p.warning_state.entry_time = t0;
   p.warning_state.hold_time_us = UINT64_MAX / 2;
-  p.warning_state.event_occurred = false;
-  p.state_info.alert_flag = true; // Set to prove it's not cleared on no-transition
+  p.warning_state.frame_authenticated = true;
+  p.state_info.alert_flag = true;
   {
     signed char ret = participant_check_warning_state_hold_time(&p);
     CHECK(ret == 0, "Case 2: hold time not elapsed returns 0");
@@ -85,49 +80,58 @@ int main(void) {
           "Case 2: state_info.state stays WARNING (no transition)");
   }
 
-  // Case 3: Hold time elapsed with no new events, recover to SECURE
+  // Case 3: Hold expired, a frame authenticated during the hold -> SECURE
   p.state_info.state = SPSEC_STATE_WARNING;
   p.warning_state.entry_time = 0;
   p.warning_state.hold_time_us = 1;
-  p.warning_state.event_occurred = false;
-  p.state_info.alert_flag = true; // Should be cleared on transition
-  {
-    signed char ret = participant_check_warning_state_hold_time(&p);
-    CHECK(ret == 1, "Case 3: hold time elapsed + no event returns 1");
-    CHECK(p.state_info.state == SPSEC_STATE_SECURE,
-          "Case 3: state_info.state becomes SECURE");
-    CHECK(p.state_info.alert_flag == false,
-          "Case 3: state_info.alert_flag becomes false");
-  }
-
-  // Case 4: Hold time elapsed but event_occurred is set, remain in WARNING
-  p.state_info.state = SPSEC_STATE_WARNING;
-  p.warning_state.entry_time = 0;
-  p.warning_state.hold_time_us = 1;
-  p.warning_state.event_occurred = true; // Blocks the transition
+  p.warning_state.frame_authenticated = true;
   p.state_info.alert_flag = true;
   {
     signed char ret = participant_check_warning_state_hold_time(&p);
-    CHECK(ret == 0, "Case 4: hold time elapsed but event_occurred=true returns 0");
-    CHECK(p.state_info.state == SPSEC_STATE_WARNING,
-          "Case 4: state_info.state stays WARNING (event_occurred blocks)");
-    CHECK(p.state_info.alert_flag == true,
-          "Case 4: state_info.alert_flag stays true (no transition)");
+    CHECK(ret == 1, "Case 3: hold expired with authenticated frame returns 1");
+    CHECK(p.state_info.state == SPSEC_STATE_SECURE,
+          "Case 3: Events Clear -> SECURE");
+    CHECK(p.state_info.alert_flag == false, "Case 3: alert cleared");
   }
 
-  // Case 5: New security event during WARNING resets entry time
-  printf("Testing Case 5: Security event during WARNING refreshes hold window...\n");
+  // Case 4: Hold expired, nothing authenticated during the hold -> WAITING
+  p.state_info.state = SPSEC_STATE_WARNING;
+  p.warning_state.entry_time = 0;
+  p.warning_state.hold_time_us = 1;
+  p.warning_state.frame_authenticated = false;
+  p.state_info.alert_flag = true;
+  p.timesync.is_synchronized = true;
+  {
+    signed char ret = participant_check_warning_state_hold_time(&p);
+    CHECK(ret == 1, "Case 4: hold expired without authenticated frame returns 1");
+    CHECK(p.state_info.state == SPSEC_STATE_WAITING,
+          "Case 4: Security Abort -> WAITING");
+    CHECK(p.state_info.alert_flag == false, "Case 4: alert cleared");
+    CHECK(p.timesync.is_synchronized == false,
+          "Case 4: WAITING must re-acquire authenticated time");
+  }
+
+  // Case 5: A security event during WARNING restarts the hold and forgets
+  // frames authenticated before it
   {
     p.state_info.state = SPSEC_STATE_WARNING;
-    p.warning_state.entry_time = 100ULL; /* old entry time */
-    p.warning_state.event_occurred = true;
-
-    /* A new security event occurs */
+    p.warning_state.entry_time = 100ULL;
+    participant_note_frame_authenticated(&p);
     bool transitioned = participant_state_transition(&p, SPSEC_EVENT_SECURITY_EVENT);
-    CHECK(transitioned == false, "Case 5: remaining in WARNING state returns false from transition");
+    CHECK(transitioned == false, "Case 5: remaining in WARNING returns false");
     CHECK(p.state_info.state == SPSEC_STATE_WARNING, "Case 5: state remains WARNING");
-    CHECK(p.warning_state.entry_time > 100ULL, "Case 5: entry_time is refreshed to current time");
-    CHECK(p.warning_state.event_occurred == false, "Case 5: event_occurred is reset to false for new window");
+    CHECK(p.warning_state.entry_time > 100ULL, "Case 5: entry_time is refreshed");
+    CHECK(p.warning_state.frame_authenticated == false,
+          "Case 5: authenticated-frame flag reset for the new hold window");
+  }
+
+  // Case 6: Default hold time is the SPsec302 v1.44 default of 10 s
+  {
+    p.state_info.state = SPSEC_STATE_SECURE;
+    p.warning_state.hold_time_us = 0;
+    participant_state_transition(&p, SPSEC_EVENT_SECURITY_EVENT);
+    CHECK(p.warning_state.hold_time_us == 10000000ULL,
+          "Case 6: default warning hold time is 10 s");
   }
 
   destroy_test_participant(&p);

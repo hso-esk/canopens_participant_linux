@@ -9,7 +9,7 @@
  * included within the root folder of this work.
  */
 
-/* CBMC harness: verifies memory safety of frame parsers. */
+/* CBMC proof: memory safety of the frame parsers. */
 #include "messages.h"
 #include "spsec_protocol_can.h"
 #include "spsec_protocol_internal.h"

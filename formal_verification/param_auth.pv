@@ -9,7 +9,24 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec param auth. *)
+(* SPsec Parameter Authentication (initial time synchronisation), the
+   time-authentication exchange in spsec_participant/session_timesync.c.
+   ProVerif counterpart of param_auth.spthy (Tamarin), for unbounded sessions.
+
+   Request  P -> Sync : rnd                             (unauthenticated)
+   Response Sync -> P : tim, csalt, tag
+     one-time key  otk = hkdf(seed, (rnd, tim, csalt))   (SPsec302 v1.44 §6.5.2:
+                                         rnd[16] || tim[8] || csalt[8])
+     tag = mac(otk, (rnd, tim, csalt, canid))            (tag-only AEAD)
+
+   The response is authenticated but NOT encrypted: tim and csalt travel in
+   the clear, so only their integrity/authenticity is a security goal, not
+   their secrecy. The request carries no tag, so the Sync does not
+   authenticate the requester (modelled: Sync answers any rnd).
+
+   T8 (a Seed Key holder impersonates the Sync) is shown as a reachable
+   attack in param_auth.spthy; here the seed is kept private so the positive
+   authentication and secrecy goals can be proven over unbounded sessions. *)
 
 free c: channel.
 
@@ -30,7 +47,9 @@ event Accepted(nonce, bitstring, bitstring).
    derived one-time key). *)
 query attacker(seed).
 
-(* Injective agreement Sync -> Participant for timestamp freshness. *)
+(* Injective agreement Sync -> Participant: whenever P adopts (tim,csalt) for
+   its request rnd, the honest Sync sent exactly that, once. This is freshness
+   (bound to rnd) + integrity of the distributed timer value. *)
 query r: nonce, t: bitstring, cs: bitstring;
   inj-event(Accepted(r, t, cs)) ==> inj-event(SyncSent(r, t, cs)).
 

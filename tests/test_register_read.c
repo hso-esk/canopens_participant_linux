@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_register_read.c
- * @brief Unit tests for SPsec register read operations (0x41–0x91).
- */
+/** @file test_register_read.c
+ * @brief Unit tests for SPsec register read operations (41h-D1h). */
 
 #include "keys.h"
 #include "participant.h"
@@ -60,13 +58,10 @@ static void setup_test_participant(Participant *p_ptr) {
   p_ptr->comm_keys.spsec_keys[3] = spseckey_new(0x99AABBCC, zero_key);
 
   p_ptr->heartbeat.timing = SPSEC_HEARTBEAT_1S;
-  p_ptr->heartbeat.monitor.participant_ids[0] = 10;
-  p_ptr->heartbeat.monitor.participant_ids[1] = 20;
-  p_ptr->heartbeat.monitor.participant_ids[2] = 30;
-  p_ptr->heartbeat.monitor.participant_ids[3] = 40;
 
-  strcpy(p_ptr->device_info.core_version_info, "0.34");
-  strcpy(p_ptr->device_info.mapping_version_info, "302-1.40");
+  strcpy(p_ptr->device_info.core_version_info, "1.0");
+  strcpy(p_ptr->device_info.generic_version_info, "201-1.37");
+  strcpy(p_ptr->device_info.mapping_version_info, "302-1.42");
   strcpy(p_ptr->device_info.device_identification, "TestDevice/1.0");
   memset(p_ptr->device_info.mcu_serial_number, 0x55, 16);
   p_ptr->device_info.code_update_capabilities.raw = 0x01;
@@ -130,23 +125,22 @@ static void test_read_segment_data(void) {
   CHECK(len == 1 && data_ptr[0] == (uint8_t)SPSEC_HEARTBEAT_1S, "61h returns heartbeat timing");
   free(data_ptr); data_ptr = NULL;
 
-  /* 7. Heartbeat Monitor (62h) */
-  p.state_info.prepared_read_register = SPSEC_REG_SECURE_HEARTBEAT_MONITOR;
-  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 62h succeeds");
-  CHECK(len == 4 && data_ptr[0] == 10 && data_ptr[1] == 20 && data_ptr[2] == 30 && data_ptr[3] == 40,
-        "62h returns 4 monitored PIDs");
+  /* 7b. Generic Version Info (58h) */
+  p.state_info.prepared_read_register = SPSEC_REG_GENERIC_VERSION_INFO;
+  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 58h succeeds");
+  CHECK(len == strlen("201-1.37") && memcmp(data_ptr, "201-1.37", len) == 0, "58h returns the SPsec201 version");
   free(data_ptr); data_ptr = NULL;
 
-  /* 8. Core Version Info (58h) */
+  /* 8. Core Version Info (57h) */
   p.state_info.prepared_read_register = SPSEC_REG_CORE_VERSION_INFO;
-  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 58h succeeds");
-  CHECK(len == strlen("0.34") && memcmp(data_ptr, "0.34", len) == 0, "58h returns core version string");
+  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 57h succeeds");
+  CHECK(len == strlen("1.0") && memcmp(data_ptr, "1.0", len) == 0, "57h returns the firmware version string");
   free(data_ptr); data_ptr = NULL;
 
   /* 9. Mapping Version Info (59h) */
   p.state_info.prepared_read_register = SPSEC_REG_MAPPING_VERSION_INFO;
   CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 59h succeeds");
-  CHECK(len == strlen("302-1.40") && memcmp(data_ptr, "302-1.40", len) == 0, "59h returns mapping version");
+  CHECK(len == strlen("302-1.42") && memcmp(data_ptr, "302-1.42", len) == 0, "59h returns mapping version");
   free(data_ptr); data_ptr = NULL;
 
   /* 10. Device Identification (81h) */
@@ -161,22 +155,23 @@ static void test_read_segment_data(void) {
   CHECK(len == 16, "82h returns 16 bytes serial");
   free(data_ptr); data_ptr = NULL;
 
-  /* 12. Code Update Capabilities (90h) */
+  /* 12. Code Update Capabilities (D0h) */
   p.state_info.prepared_read_register = SPSEC_REG_CODE_UPDATE_CAPABILITIES;
-  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 90h succeeds");
-  CHECK(len == 4 && data_ptr[0] == 0x01, "90h returns capabilities");
+  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read D0h succeeds");
+  CHECK(len == 4 && data_ptr[0] == 0x01, "D0h returns capabilities");
   free(data_ptr); data_ptr = NULL;
 
-  /* 13. Public Auth Key (91h) */
+  /* 13. Public Auth Key (D1h) */
   p.state_info.prepared_read_register = SPSEC_REG_PUBLIC_AUTH_KEY;
-  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 91h succeeds");
-  CHECK(len == KEY_LEN, "91h returns 32 bytes (all-zero when unprovisioned)");
+  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read D1h succeeds");
+  CHECK(len == KEY_LEN, "D1h returns 32 bytes (all-zero when unprovisioned)");
   free(data_ptr); data_ptr = NULL;
 
-  /* 14. Participant ID (60h) */
-  p.state_info.prepared_read_register = SPSEC_REG_PARTICIPANT_ID;
-  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 60h succeeds");
-  CHECK(len == 1 && data_ptr[0] == TEST_PID, "60h returns participant ID");
+  /* 14. Timestamp Validity Bits (64h) */
+  p.ts_validity_bits = 10;
+  p.state_info.prepared_read_register = SPSEC_REG_TIMESTAMP_VALIDITY_BITS;
+  CHECK(register_prepare_read_segment_data(&p, &data_ptr, &len) == SPSEC_SUCCESS, "read 64h succeeds");
+  CHECK(len == 1 && data_ptr[0] == 10, "64h returns the validity bits in use");
   free(data_ptr); data_ptr = NULL;
 
   /* 15. Sync Role Activation (63h) */
@@ -199,12 +194,18 @@ static void test_read_access_rules(void) {
   setup_test_participant(&p);
 
   /* Write-only registers must reject read access */
-  CHECK(register_check_access(&p, SPSEC_REG_CAN_FD_BIT_RATE, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
-        "7Bh (CAN FD Bit Rate) is write-only, read rejected");
+  CHECK(register_check_access(&p, SPSEC_REG_CAN_FD_BIT_RATE, false) == SPSEC_SUCCESS,
+        "7Bh (CAN FD Bit Rate) is read-write since SPsec302 v1.42");
   CHECK(register_check_access(&p, SPSEC_REG_MANUFACTURER_RESET, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
         "7Fh (Manufacturer Reset) is write-only, read rejected");
   CHECK(register_check_access(&p, SPSEC_REG_CODE_UPDATE_FILE, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
-        "92h (Code Update File) is write-only, read rejected");
+        "D2h (Code Update File) is write-only, read rejected");
+  CHECK(register_check_access(&p, SPSEC_REG_PARTICIPANT_ID, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
+        "60h (Participant ID) is write-only in SPsec302 v1.44");
+  CHECK(register_check_access(&p, SPSEC_REG_DEVICE_RESET, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
+        "7Dh (Device Reset) is write-only");
+  CHECK(register_check_access(&p, SPSEC_REG_RESET_UNCOMMISSIONED, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
+        "7Eh (Reset to Uncommissioned) is write-only");
 
   /* Keys and salts are write-only */
   CHECK(register_check_access(&p, SPSEC_REG_PROVISIONING_KEY, false) == SPSEC_ERROR_REGISTER_WRITE_ONLY,
@@ -223,27 +224,24 @@ static void test_read_access_rules(void) {
   /* Readable registers must accept read access under Provisioning key */
   CHECK(register_check_access(&p, SPSEC_REG_STATUS, false) == SPSEC_SUCCESS, "50h readable");
   CHECK(register_check_access(&p, SPSEC_REG_LAST_SECURITY_EVENT, false) == SPSEC_SUCCESS, "51h readable");
-  CHECK(register_check_access(&p, SPSEC_REG_CORE_VERSION_INFO, false) == SPSEC_SUCCESS, "58h readable");
+  CHECK(register_check_access(&p, SPSEC_REG_CORE_VERSION_INFO, false) == SPSEC_SUCCESS, "57h readable");
   CHECK(register_check_access(&p, SPSEC_REG_MAPPING_VERSION_INFO, false) == SPSEC_SUCCESS, "59h readable");
-  CHECK(register_check_access(&p, SPSEC_REG_PARTICIPANT_ID, false) == SPSEC_SUCCESS, "60h readable under Prov");
+  CHECK(register_check_access(&p, SPSEC_REG_TIMESTAMP_VALIDITY_BITS, false) == SPSEC_SUCCESS, "64h readable under Prov");
   CHECK(register_check_access(&p, SPSEC_REG_SECURE_HEARTBEAT_TIMING, false) == SPSEC_SUCCESS, "61h readable under Prov");
-  CHECK(register_check_access(&p, SPSEC_REG_SECURE_HEARTBEAT_MONITOR, false) == SPSEC_SUCCESS, "62h readable under Prov");
   CHECK(register_check_access(&p, SPSEC_REG_SYNC_ROLE_ACTIVATION, false) == SPSEC_SUCCESS, "63h readable under Prov");
   CHECK(register_check_access(&p, SPSEC_REG_DEVICE_IDENTIFICATION, false) == SPSEC_SUCCESS, "81h readable");
   CHECK(register_check_access(&p, SPSEC_REG_MCU_SERIAL_NUMBER, false) == SPSEC_SUCCESS, "82h readable");
-  CHECK(register_check_access(&p, SPSEC_REG_CODE_UPDATE_CAPABILITIES, false) == SPSEC_SUCCESS, "90h readable under Prov");
-  CHECK(register_check_access(&p, SPSEC_REG_PUBLIC_AUTH_KEY, false) == SPSEC_SUCCESS, "91h readable under Prov");
+  CHECK(register_check_access(&p, SPSEC_REG_CODE_UPDATE_CAPABILITIES, false) == SPSEC_SUCCESS, "D0h readable under Prov");
+  CHECK(register_check_access(&p, SPSEC_REG_PUBLIC_AUTH_KEY, false) == SPSEC_SUCCESS, "D1h readable under Prov");
 
   /* Zero Key session restrictions: 60h-63h and 90h-91h must be DENIED */
   p.session.auth_tag_data_ptr->key_selector[0] = KEY_SELECTOR_ZERO;
-  CHECK(register_check_access(&p, SPSEC_REG_STATUS, false) == SPSEC_SUCCESS, "50h readable under Zero");
+  CHECK(register_check_access(&p, SPSEC_REG_STATUS, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED, "50h rejected under Zero");
   CHECK(register_check_access(&p, SPSEC_REG_DEVICE_IDENTIFICATION, false) == SPSEC_SUCCESS, "81h readable under Zero");
-  CHECK(register_check_access(&p, SPSEC_REG_PARTICIPANT_ID, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
-        "60h rejected under Zero");
+  CHECK(register_check_access(&p, SPSEC_REG_TIMESTAMP_VALIDITY_BITS, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
+        "64h rejected under Zero");
   CHECK(register_check_access(&p, SPSEC_REG_SECURE_HEARTBEAT_TIMING, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
         "61h rejected under Zero");
-  CHECK(register_check_access(&p, SPSEC_REG_SECURE_HEARTBEAT_MONITOR, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
-        "62h rejected under Zero");
   CHECK(register_check_access(&p, SPSEC_REG_SYNC_ROLE_ACTIVATION, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
         "63h rejected under Zero");
   CHECK(register_check_access(&p, SPSEC_REG_CODE_UPDATE_CAPABILITIES, false) == SPSEC_ERROR_REGISTER_ACCESS_DENIED,
@@ -254,35 +252,55 @@ static void test_read_access_rules(void) {
   teardown_test_participant(&p);
 }
 
-static void test_counter_rollback_on_bad_tag(void) {
-  printf("Testing counter rollback on bad decrypt/auth tag...\n");
-  Participant p;
-  setup_test_participant(&p);
-  p.session.cnt = 42;
-  p.session.active = true;
+// SPsec201 v1.38 §6.1: an unexpected counter is ignored; a bad tag ends the session and records a
+// security event.
+static void prepare_session(Participant *p_ptr, SPsecSalt *salt_ptr) {
+  setup_test_participant(p_ptr);
+  p_ptr->session.cnt = 42;
+  p_ptr->session.active = true;
+  uint8_t salt_bytes[SALT_LEN];
+  for (int i = 0; i < SALT_LEN; i++)
+    salt_bytes[i] = (uint8_t)(i + 1);
+  spsecsalt_init(salt_ptr, salt_bytes);
+  p_ptr->session.auth_tag_data_ptr->spsec_salt_ptr = salt_ptr;
+}
 
+static void test_session_counter_and_bad_tag(void) {
+  printf("Testing session counter check and bad-tag session end...\n");
+  Participant p;
   SPsecSalt test_salt;
-  uint8_t salt_bytes[SALT_LEN] = {1, 2, 3, 4, 5, 6, 7, 8};
-  spsecsalt_init(&test_salt, salt_bytes);
-  p.session.auth_tag_data_ptr->spsec_salt_ptr = &test_salt;
 
   SPsecReadInitiateMessage read_init = {0};
   read_init.participant_id = TEST_PID;
   read_init.address = 0x12345678;
   memset(read_init.ciphertext, 0xAA, sizeof(read_init.ciphertext));
   memset(read_init.auth_tag, 0xBB, sizeof(read_init.auth_tag));
-
   uint8_t read_reg = 0;
   uint32_t real_len = 0;
-  spsec_ret_t ret = register_process_read_initiate(&p, &read_init, &read_reg, &real_len);
+  uint8_t read_err = 0;
+
+  // Unexpected counter (current value instead of next): ignored.
+  prepare_session(&p, &test_salt);
+  read_init.cnt = 42;
+  spsec_ret_t ret = register_process_read_initiate(&p, &read_init, &read_reg, &real_len, &read_err);
+  CHECK(ret == SPSEC_STATUS_MSG_IGNORED, "read initiate with stale counter ignored");
+  CHECK(p.session.cnt == 42, "ignored message does not advance the counter");
+  CHECK(p.session.active, "ignored message keeps the session open");
+  CHECK(p.state_info.last_event == 0x1234, "ignored message records no event");
+
+  // Expected counter but bad tag: session ends.
+  read_init.cnt = 43;
+  ret = register_process_read_initiate(&p, &read_init, &read_reg, &real_len, &read_err);
   CHECK(ret != SPSEC_SUCCESS, "bad read initiate decrypt fails");
-  CHECK(p.session.cnt == 42, "session.cnt rolled back after failed read initiate decrypt");
+  CHECK(!p.session.active, "bad tag ends the session");
+  CHECK(p.session.auth_tag_data_ptr == NULL, "session handshake state erased");
+  CHECK(p.state_info.state == SPSEC_STATE_WAITING, "bad tag leaves CONFIGURATION");
   CHECK(p.state_info.last_event == SPSEC_SESS_KEY_AUTH_FAILURE,
         "security event reported on failed read initiate");
+  teardown_test_participant(&p);
 
   SPsecClientWriteSegmentRequest write_seg = {0};
   write_seg.participant_id = TEST_PID;
-  write_seg.cnt = 42;
   write_seg.address = 0x12345678;
   uint8_t dummy_cipher[16] = {0xCC};
   uint8_t dummy_out[16] = {0};
@@ -291,19 +309,28 @@ static void test_counter_rollback_on_bad_tag(void) {
   write_seg.data_len = 16;
   memset(write_seg.auth_tag, 0xDD, AUTH_TAG_SIZE);
 
+  prepare_session(&p, &test_salt);
+  p.state_info.prepared_write_register = SPSEC_REG_SEED_KEY_ID;
+  p.state_info.write_total = 4;
+  p.state_info.write_done = 0;
+  write_seg.cnt = 44;
+  ret = register_check_write_segment(&p, &write_seg);
+  CHECK(ret == SPSEC_STATUS_MSG_IGNORED, "write segment with skipped counter ignored");
+  CHECK(p.session.active, "skipped counter keeps the session open");
+
+  write_seg.cnt = 43;
   ret = register_check_write_segment(&p, &write_seg);
   CHECK(ret != SPSEC_SUCCESS, "bad write segment decrypt fails");
-  CHECK(p.session.cnt == 42, "session.cnt rolled back after failed write segment decrypt");
+  CHECK(!p.session.active, "bad write segment tag ends the session");
   CHECK(p.state_info.last_event == SPSEC_SESS_KEY_AUTH_FAILURE,
         "security event reported on failed write segment");
-
   teardown_test_participant(&p);
 }
 
 int main(void) {
   test_read_segment_data();
   test_read_access_rules();
-  test_counter_rollback_on_bad_tag();
+  test_session_counter_and_bad_tag();
 
   if (g_failures != 0) {
     fprintf(stderr, "\n%d register_read check(s) FAILED\n", g_failures);

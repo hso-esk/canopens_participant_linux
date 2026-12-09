@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_session_handshake.c
- * @brief Unit tests for configuration session handshake, authentication, and termination.
- */
+/** @file test_session_handshake.c
+ * @brief Unit tests for configuration session handshake, authentication, and termination. */
 
 #include "crypto.h"
 #include "keys.h"
@@ -80,8 +78,8 @@ static void setup_test_participant(Participant *p_ptr) {
   communication_keys_init(&p_ptr->comm_keys);
   p_ptr->comm_keys.spsec_keys[1] = spseckey_new(1, s_prov_key);
   p_ptr->comm_keys.spsec_salt[1] = spsecsalt_new(s_prov_salt);
-  p_ptr->comm_keys.spsec_keys[2] = spseckey_new(2, s_int_key);
-  p_ptr->comm_keys.spsec_salt[2] = spsecsalt_new(s_int_salt);
+  /* Provisioned, not yet integrated: a Provisioning Key session is open to
+   * the Configurator (the Integrator Key is installed per test). */
   p_ptr->comm_keys.spsec_keys[3] = spseckey_new(3, s_seed_key);
   p_ptr->comm_keys.spsec_salt[3] = spsecsalt_new(s_seed_salt);
 
@@ -121,7 +119,8 @@ static void test_client_hello(void) {
     spsecclienthello_free(h_ptr);
   }
 
-  /* Case 2: Zero Key selector -> accepted */
+  /* Case 2: Zero Key selector -> accepted, also once the Provisioning Key is
+   * set: Device Claim Token sessions stay open for discovery (Key IDs) */
   {
     SPsecClientHelloMessage *h_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_ZERO, client_random);
     CHECK(participant_process_client_hello(&p, h_ptr) == SPSEC_SUCCESS,
@@ -129,6 +128,21 @@ static void test_client_hello(void) {
     CHECK(p.session.active == true, "session is marked active");
     CHECK(p.session.auth_tag_data_ptr != NULL, "auth data allocated");
     spsecclienthello_free(h_ptr);
+  }
+
+  /* Case 2b: an operating participant (Secure or Warning) refuses the public Device Claim Token (ADR 0009). */
+  {
+    static const spsec_state_t operating[] = {SPSEC_STATE_SECURE, SPSEC_STATE_WARNING};
+    for (size_t i = 0; i < sizeof(operating) / sizeof(operating[0]); i++) {
+      participant_end_session(&p, SPSEC_NO_SEC_EVENT);
+      p.state_info.state = operating[i];
+      SPsecClientHelloMessage *h_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_ZERO, client_random);
+      CHECK(participant_process_client_hello(&p, h_ptr) == SPSEC_ERROR_KEY_NOT_FOUND,
+            "ClientHello with Zero Key is refused while operating");
+      CHECK(!p.session.active, "no Device Claim Token session while operating");
+      spsecclienthello_free(h_ptr);
+    }
+    p.state_info.state = SPSEC_STATE_WAITING;
   }
 
   /* Case 3: Provisioning Key selector -> accepted */
@@ -140,22 +154,42 @@ static void test_client_hello(void) {
     spsecclienthello_free(h_ptr);
   }
 
-  /* Case 4: Integrator Key selector -> accepted */
+  /* Case 4: Integrator Key selector accepted; Provisioning Key handshake refused once the
+   * Integrator Key is set. */
   {
+    participant_end_session(&p, SPSEC_NO_SEC_EVENT);
+    p.comm_keys.spsec_keys[2] = spseckey_new(2, s_int_key);
+    p.comm_keys.spsec_salt[2] = spsecsalt_new(s_int_salt);
+    SPsecClientHelloMessage* pk_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_PROVISIONING, client_random);
+    CHECK(participant_process_client_hello(&p, pk_ptr) == SPSEC_ERROR_KEY_NOT_FOUND,
+          "ClientHello with Provisioning Key is refused once the Integrator Key is set");
+    CHECK(!p.session.active, "no Provisioning Key session after integration");
+    spsecclienthello_free(pk_ptr);
+
     SPsecClientHelloMessage *h_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_INTEGRATOR, client_random);
     CHECK(participant_process_client_hello(&p, h_ptr) == SPSEC_SUCCESS,
           "ClientHello with Integrator Key is accepted");
     CHECK(p.session.active == true, "session is active");
     spsecclienthello_free(h_ptr);
+
+    /* Reset to Default (7Fh) erases the Integrator and Seed keys */
+    participant_end_session(&p, SPSEC_NO_SEC_EVENT);
+    spseckey_free(p.comm_keys.spsec_keys[2]);
+    p.comm_keys.spsec_keys[2] = NULL;
+    pk_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_PROVISIONING, client_random);
+    CHECK(participant_process_client_hello(&p, pk_ptr) == SPSEC_SUCCESS,
+          "ClientHello with Provisioning Key works again after Reset to Default");
+    spsecclienthello_free(pk_ptr);
   }
 
-  /* Case 5: SEED KEY SELECTOR MUST BE REJECTED (REQ-PART-025 invariant) */
+  /* Case 5: the Seed Key does not open a session (ADR 0008; SPsec201 §4.6
+   * would allow it) */
   {
+    participant_end_session(&p, SPSEC_NO_SEC_EVENT);
     SPsecClientHelloMessage *h_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_SEED, client_random);
     spsec_ret_t ret = participant_process_client_hello(&p, h_ptr);
-    CHECK(ret == SPSEC_ERROR_KEY_NOT_FOUND, "ClientHello with Seed Key selector is REJECTED");
-    CHECK(p.state_info.last_event == SPSEC_SESS_HELLO_KEY_NOT_FOUND,
-          "rejection reports SPSEC_SESS_HELLO_KEY_NOT_FOUND");
+    CHECK(ret == SPSEC_ERROR_KEY_NOT_FOUND, "ClientHello with Seed Key selector is rejected");
+    CHECK(!p.session.active, "no Seed Key session");
     spsecclienthello_free(h_ptr);
   }
 
@@ -173,6 +207,16 @@ static void test_client_hello(void) {
 }
 
 /* 2. ClientFinished Tests */
+
+// Open a new session with a ClientHello (Provisioning Key selector).
+static void open_session(Participant *p_ptr) {
+  uint8_t client_random[RANDOM_SIZE];
+  memset(client_random, 0x11, sizeof(client_random));
+  SPsecClientHelloMessage *h_ptr =
+      spsecclienthello_new(TEST_PID, KEY_SELECTOR_PROVISIONING, client_random);
+  participant_process_client_hello(p_ptr, h_ptr);
+  spsecclienthello_free(h_ptr);
+}
 
 static void test_client_finished(void) {
   printf("Testing participant_process_client_finished...\n");
@@ -213,6 +257,30 @@ static void test_client_finished(void) {
     CHECK(p.session.cnt == initial_cnt, "session counter is NOT advanced on failed tag");
     CHECK(p.state_info.last_event == SPSEC_SESS_FINISH_AUTH_FAILURE,
           "failed tag reports SPSEC_SESS_FINISH_AUTH_FAILURE");
+    CHECK(!p.session.active && p.session.auth_tag_data_ptr == NULL,
+          "failed ClientFinished ends the opening session (SPsec201 §6.1)");
+    spsecclientfinished_free(f_ptr);
+  }
+
+  /* Case 3b: Without a new ClientHello, a further ClientFinished is ignored */
+  {
+    SPsecClientFinishedMessage *f_ptr = spsecclientfinished_new(TEST_PID, 1);
+    CHECK(participant_process_client_finished(&p, f_ptr) == SPSEC_STATUS_MSG_IGNORED,
+          "ClientFinished after a failed one needs a new ClientHello");
+    spsecclientfinished_free(f_ptr);
+  }
+
+  /* Case 3c: ClientFinished with an unexpected counter is ignored, the
+   * opening session stays usable */
+  open_session(&p);
+  {
+    uint32_t cnt_before = p.session.cnt;
+    SPsecClientFinishedMessage *f_ptr = spsecclientfinished_new(TEST_PID, cnt_before + 2);
+    memset(f_ptr->auth_tag, 0xEE, AUTH_TAG_SIZE);
+    CHECK(participant_process_client_finished(&p, f_ptr) == SPSEC_STATUS_MSG_IGNORED,
+          "ClientFinished with unexpected counter is ignored");
+    CHECK(p.session.active && p.session.auth_tag_data_ptr != NULL,
+          "ignored ClientFinished keeps the opening session");
     spsecclientfinished_free(f_ptr);
   }
 
@@ -229,8 +297,9 @@ static void test_client_finished(void) {
           "reports SPSEC_SESS_FINISH_AUTH_FAILURE on bad ClientFinished tag");
     spsecclientfinished_free(f_ptr);
   }
+  open_session(&p);
 
-  /* Case 4b: Key selector is bound in ClientFinished associated data. */
+  /* Case 4b (formal_verification/microtls.spthy): the key selector is bound in the ClientFinished AD. */
   {
     uint32_t cnt_before = p.session.cnt;
     uint32_t test_address = 0x1E010078;
@@ -246,7 +315,7 @@ static void test_client_finished(void) {
                                     p.session.auth_tag_data_ptr->spsec_salt_ptr);
     uint8_t wrong_ks_tag[AUTH_TAG_SIZE];
     setup_crypto_context_and_calculate_tag(&p.crypto_handler, p.session.key, nonce_ptr,
-                                           REQUIRED_NONCE_LEN, assoc_data, sizeof(assoc_data),
+                                           SESSION_NONCE_LEN(&p), assoc_data, sizeof(assoc_data),
                                            wrong_ks_tag, AUTH_TAG_SIZE);
     free(nonce_ptr);
 
@@ -259,7 +328,9 @@ static void test_client_finished(void) {
     spsecclientfinished_free(f_ptr);
   }
 
-  /* Case 5: Valid auth tag -> accepted, counter advanced, cli_auth_tag saved */
+  /* Case 5: Valid auth tag -> accepted, counter advanced, cli_auth_tag saved
+   * (Case 4b ended the opening session, so open a new one first) */
+  open_session(&p);
   {
     uint32_t initial_cnt = p.session.cnt;
     uint32_t validated_cnt = initial_cnt + 1;
@@ -279,7 +350,7 @@ static void test_client_finished(void) {
 
     uint8_t expected_tag[AUTH_TAG_SIZE];
     setup_crypto_context_and_calculate_tag(&p.crypto_handler, p.session.key, nonce_ptr,
-                                           REQUIRED_NONCE_LEN, assoc_data, sizeof(assoc_data),
+                                           SESSION_NONCE_LEN(&p), assoc_data, sizeof(assoc_data),
                                            expected_tag, AUTH_TAG_SIZE);
     free(nonce_ptr);
 
@@ -328,26 +399,45 @@ static void test_session_terminate(void) {
     spsecsessionterminatemsg_free(t_ptr);
   }
 
-  /* Case 3: Bad auth tag -> rejected, counter rolled back, event raised */
+  /* Case 3: Unexpected counter in the CAN ID -> ignored, session kept */
   {
     uint32_t cnt_before = p.session.cnt;
     SPsecSessionTerminateMessage *t_ptr = spsecsessionterminatemsg_new(TEST_PID, cnt_before);
-    t_ptr->address = 0x1E010678;
+    t_ptr->address = 0x1E000678 | ((uint32_t)(cnt_before & 0xFF) << 16); /* current, not next */
+    memset(t_ptr->auth_tag, 0xEE, sizeof(t_ptr->auth_tag));
+    CHECK(participant_process_session_terminate(&p, t_ptr) == SPSEC_STATUS_MSG_IGNORED,
+          "terminate with unexpected counter is ignored");
+    CHECK(p.session.cnt == cnt_before && p.session.active,
+          "ignored terminate changes nothing");
+    spsecsessionterminatemsg_free(t_ptr);
+  }
+
+  /* Case 3b: Bad auth tag -> session ended, event raised (SPsec201 §6.1) */
+  {
+    uint32_t cnt_before = p.session.cnt;
+    SPsecSessionTerminateMessage *t_ptr = spsecsessionterminatemsg_new(TEST_PID, cnt_before);
+    t_ptr->address = 0x1E000678 | ((uint32_t)((cnt_before + 1) & 0xFF) << 16);
     memset(t_ptr->auth_tag, 0xEE, sizeof(t_ptr->auth_tag)); /* bogus */
 
     spsec_ret_t ret = participant_process_session_terminate(&p, t_ptr);
     CHECK(ret == SPSEC_ERROR_CRYPTO_AUTH, "terminate with bad tag returns SPSEC_ERROR_CRYPTO_AUTH");
-    CHECK(p.session.cnt == cnt_before, "counter is rolled back on bad terminate tag");
+    CHECK(!p.session.active && p.session.auth_tag_data_ptr == NULL,
+          "bad terminate tag ends the session");
     CHECK(p.state_info.last_event == SPSEC_SESS_KEY_AUTH_FAILURE,
           "reports SPSEC_SESS_KEY_AUTH_FAILURE on bad terminate tag");
     spsecsessionterminatemsg_free(t_ptr);
   }
 
+  /* New session for the valid terminate */
+  h_ptr = spsecclienthello_new(TEST_PID, KEY_SELECTOR_PROVISIONING, client_random);
+  participant_process_client_hello(&p, h_ptr);
+  spsecclienthello_free(h_ptr);
+
   /* Case 4: Valid auth tag -> accepted */
   {
     uint32_t cnt_before = p.session.cnt;
     uint32_t term_cnt = cnt_before + 1;
-    uint32_t term_address = 0x1E010678;
+    uint32_t term_address = 0x1E000678 | ((term_cnt & 0xFF) << 16);
 
     uint8_t *nonce_ptr = NULL;
     generate_nonce_from_session_cnt(term_cnt, &nonce_ptr, p.session.auth_tag_data_ptr->spsec_salt_ptr);
@@ -356,7 +446,7 @@ static void test_session_terminate(void) {
     uint8_t expected_tag[AUTH_TAG_SIZE];
     uint8_t *assoc_data_ptr = (uint8_t *)&term_address;
     setup_crypto_context_and_calculate_tag(&p.crypto_handler, p.session.key, nonce_ptr,
-                                           REQUIRED_NONCE_LEN, assoc_data_ptr, 4,
+                                           SESSION_NONCE_LEN(&p), assoc_data_ptr, 4,
                                            expected_tag, AUTH_TAG_SIZE);
     free(nonce_ptr);
 

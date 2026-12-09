@@ -11,22 +11,22 @@
 # included within the root folder of this work.
 #
 
-# End-to-end test: brings up 3 participants, provisions, and verifies traffic.
-# Usage: tests/run_e2e.sh [--keep] [--log-level LEVEL] [--keys FILE] [--strict] [--algo ALGO]
+# End-to-end test: 3 participants, provisioning via configurator, CANopen traffic.
+# Usage: tests/run_e2e.sh [--keep] [--log-level LEVEL] [--keys FILE] [--strict] [--algo aes-gcm|chacha|ascon]
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 # Allow override of build directory for sanitizer builds, salt-length/backend
 # variants, etc.
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-CONFIGURATOR_CLI="$REPO_ROOT/canopens_configurator_python/spsec_cli.py"
+CONFIGURATOR_CLI="$CONFIGURATOR_DIR/spsec_cli.py"
 
 KEEP=0
 LOG_LEVEL="info"
 KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
-PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+PARTICIPANT_KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 STRICT=0
 ALGO="aes-gcm"
 ALGO_FLAG=()
@@ -119,12 +119,12 @@ if [[ ! -f "$PARTICIPANT_KEYS_FILE" ]]; then
   exit 1
 fi
 if [[ ! -f "$CONFIGURATOR_CLI" ]]; then
-  echo "[run_e2e] $CONFIGURATOR_CLI not found - is the canopens_configurator_python submodule checked out (git submodule update --init)?" >&2
+  echo "[run_e2e] $CONFIGURATOR_CLI not found: git submodule update --init canopens_configurator_python, or set SPSEC_CONFIGURATOR_SRC" >&2
   exit 1
 fi
 if ! python3 -c "import can, Crypto" 2>/dev/null; then
   echo "[run_e2e] Python configurator dependencies missing. Run:" >&2
-  echo "  pip install -r $REPO_ROOT/canopens_configurator_python/requirements.txt" >&2
+  echo "  pip install -r $CONFIGURATOR_DIR/requirements.txt" >&2
   exit 1
 fi
 
@@ -190,6 +190,12 @@ for pid in 120 121 122; do
 done
 add_check "configurator provisioning" "$([[ $CONFIGURATOR_OK -eq 1 ]] && echo PASS || echo FAIL)"
 
+# --- 5b. Wait for the followers to be SECURE: a parameter authentication request that
+# is not answered is repeated every 5 s (SPsec302 v1.42 §6.5), so allow for one retry.
+for pid in 121 122; do
+  wait_for_log "$RUNDIR/p$pid.log" "set SECURE state" 20 || true
+done
+
 # --- 6. Data plane ---------------------------------------------------------------
 log "starting receiver on vcan2"
 python3 "$SCRIPT_DIR/receive_can_data.py" --channel vcan2 --count 8 --timeout 15 \
@@ -234,11 +240,15 @@ add_check "no ERROR log lines" "$([[ $ERROR_OK -eq 1 ]] && echo PASS || echo FAI
 
 RX_COUNT=0
 [[ -f "$RUNDIR/rx.txt" ]] && RX_COUNT=$(wc -l < "$RUNDIR/rx.txt")
-if [[ "$RX_COUNT" -ge 1 ]]; then
-  add_check "at least one frame received on vcan2" "PASS"
+# The receiver stops after 8 frames; every frame sent (up to 8) must arrive.
+TX_COUNT=0
+[[ -f "$RUNDIR/tx.txt" ]] && TX_COUNT=$(wc -l < "$RUNDIR/tx.txt")
+EXPECT_RX=$(( TX_COUNT < 8 ? TX_COUNT : 8 ))
+if [[ "$EXPECT_RX" -ge 1 && "$RX_COUNT" -ge "$EXPECT_RX" ]]; then
+  add_check "all sent frames (up to 8) received on vcan2" "PASS"
 else
-  fail "no frames captured on vcan2"
-  add_check "at least one frame received on vcan2" "FAIL"
+  fail "received $RX_COUNT of $EXPECT_RX expected frames on vcan2"
+  add_check "all sent frames (up to 8) received on vcan2" "FAIL"
 fi
 
 if [[ $STRICT -eq 1 ]]; then

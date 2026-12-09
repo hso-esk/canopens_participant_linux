@@ -9,7 +9,9 @@
  * included within the root folder of this work.
  */
 
-// Regression tests for config_init_defaults() and config_validate().
+// Tests for config_init_defaults()/config_validate(): NULL handling, default validity,
+// participant_id boundaries (0/128 rejected, 1/127 accepted), interface/timeout fields.
+
 #include "config.h"
 #include "spsec_common.h"
 

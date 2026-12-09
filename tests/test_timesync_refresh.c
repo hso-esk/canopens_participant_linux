@@ -9,19 +9,22 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_timesync_refresh.c
- * @brief Unit tests for participant_check_timesync_refresh() function.
- */
+/** @file test_timesync_refresh.c
+ * @brief Sync timeout (SPsec201 §6.6, SPsec302 §6.6.1): 2.5x Sync cycle without broadcast is a Warning event. */
 
-#include "spsec_common.h"
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
+
 #include "participant.h"
-#include "timer.h"
+#include "spsec_common.h"
 #include "spsec_registers.h"
+#include "timer.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                       \
@@ -32,95 +35,72 @@ static int g_failures = 0;
     }                                                                          \
   } while (0)
 
-// Set up a minimal Participant for testing.
-static int init_test_participant(Participant *p_ptr) {
+static void setup_secure(Participant *p_ptr) {
   memset(p_ptr, 0, sizeof(*p_ptr));
-  if (timer_init(&p_ptr->timer, 8) != 0) {
-    fprintf(stderr, "timer_init failed\n");
-    return 1;
-  }
-  return 0;
-}
-
-// Tear down a test Participant.
-static void destroy_test_participant(Participant *p_ptr) {
-  timer_destroy(&p_ptr->timer);
+  timer_init(&p_ptr->timer, 8);
+  p_ptr->state_info.state = SPSEC_STATE_WAITING;
+  p_ptr->warning_state.hold_time_us = 10000000ULL;
+  p_ptr->timesync.sync_timeout_us = 25000000ULL;
+  p_ptr->timesync.is_synchronized = true;
+  p_ptr->timesync.last_successful = timer_get_current_time_us(&p_ptr->timer);
+  participant_state_transition(p_ptr, SPSEC_EVENT_SECURITY_ESTABLISHED);
 }
 
 int main(void) {
   configure_logging("CRITICAL");
-
   Participant p;
-  if (init_test_participant(&p) != 0) {
-    return 1;
-  }
 
-  // Capture current time once for all deterministic timing tests
-  uint64_t t0 = timer_get_current_time_us(&p.timer);
+  // 1. Within the Sync timeout: nothing reported
+  setup_secure(&p);
+  CHECK(participant_check_sync_timeout(&p) == 0, "1: no report within the timeout");
+  CHECK(p.state_info.state == SPSEC_STATE_SECURE, "1: stays SECURE");
 
-  // Case 1: NULL participant returns 0
-  {
-    signed char ret = participant_check_timesync_refresh(NULL);
-    CHECK(ret == 0, "Case 1: NULL participant returns 0");
-  }
+  // 2. Timeout elapsed: SNC_REFR_TIMEOUT, WARNING, still synchronized
+  p.timesync.sync_timeout_us = 1;
+  usleep(2000);
+  CHECK(participant_check_sync_timeout(&p) == 1, "2: timeout reported");
+  CHECK(p.state_info.last_event == SPSEC_SYNC_REFR_TIMEOUT, "2: SNC_REFR_TIMEOUT (FE0Fh)");
+  CHECK(p.state_info.state == SPSEC_STATE_WARNING, "2: SECURE -> WARNING");
+  CHECK(p.timesync.is_synchronized, "2: synchronization is kept (no forced abort)");
 
-  // Case 2: Unsynchronized node returns 0
+  // 3. Re-armed: not reported again immediately
+  p.timesync.sync_timeout_us = 25000000ULL;
+  CHECK(participant_check_sync_timeout(&p) == 0, "3: re-armed after the report");
+
+  // 3b. A second timeout while in Warning: Security Abort to Waiting
+  p.timesync.sync_timeout_us = 1;
+  usleep(2000);
+  CHECK(participant_check_sync_timeout(&p) == 1, "3b: second timeout reported");
+  CHECK(p.state_info.state == SPSEC_STATE_WAITING, "3b: WARNING -> WAITING (SPsec302 v1.42 §6.6.1)");
+  timer_destroy(&p.timer);
+
+  // 3c. Hold expiry with authenticated traffic but the Sync service still lost:
+  //     no Events Clear, Security Abort to Waiting (SPsec201 §2.2.3.2, §6.6)
+  setup_secure(&p);
+  p.timesync.sync_timeout_us = 1;
+  usleep(2000);
+  CHECK(participant_check_sync_timeout(&p) == 1 && p.state_info.state == SPSEC_STATE_WARNING,
+        "3c: Sync lost -> WARNING");
+  CHECK(p.timesync.sync_lost, "3c: sync_lost set");
+  p.warning_state.frame_authenticated = true;
+  p.warning_state.hold_time_us = 0;
+  participant_check_warning_state_hold_time(&p);
+  CHECK(p.state_info.state == SPSEC_STATE_WAITING, "3c: hold expiry with Sync lost -> WAITING");
+  timer_destroy(&p.timer);
+
+  // 4. The Sync role and unsynchronized participants are not checked
+  setup_secure(&p);
+  p.timesync.sync_timeout_us = 1;
+  usleep(2000);
+  p.timesync.is_role_authority = true;
+  CHECK(participant_check_sync_timeout(&p) == 0, "4: Sync role does not monitor itself");
+  p.timesync.is_role_authority = false;
   p.timesync.is_synchronized = false;
-  p.timesync.refresh_interval_us = 100000;
-  p.timesync.last_successful = t0;
-  p.state_info.last_event = 0x1234;
-  {
-    signed char ret = participant_check_timesync_refresh(&p);
-    CHECK(ret == 0, "Case 2: is_synchronized=false returns 0");
-    CHECK(p.timesync.is_synchronized == false,
-          "Case 2: is_synchronized stays false");
-    CHECK(p.state_info.last_event == 0x1234,
-          "Case 2: last_event unchanged (0x1234)");
-  }
-
-  // Case 3: Refresh interval disabled (0)
+  CHECK(participant_check_sync_timeout(&p) == 0, "4: not checked before synchronization");
   p.timesync.is_synchronized = true;
-  p.timesync.refresh_interval_us = 0;
-  p.timesync.last_successful = t0;
-  p.state_info.last_event = 0x5678;
-  {
-    signed char ret = participant_check_timesync_refresh(&p);
-    CHECK(ret == 0, "Case 3: refresh_interval_us=0 returns 0 (disabled)");
-    CHECK(p.timesync.is_synchronized == true,
-          "Case 3: is_synchronized stays true");
-    CHECK(p.state_info.last_event == 0x5678,
-          "Case 3: last_event unchanged (0x5678)");
-  }
-
-  // Case 4: Refresh interval exceeded triggers timeout
-  p.timesync.is_synchronized = true;
-  p.timesync.last_successful = 0;
-  p.timesync.refresh_interval_us = 1;
-  p.state_info.last_event = 0x0000;
-  {
-    signed char ret = participant_check_timesync_refresh(&p);
-    CHECK(ret == 1, "Case 4: timeout exceeded returns 1");
-    CHECK(p.state_info.last_event == SPSEC_SYNC_REFR_TIMEOUT,
-          "Case 4: last_event == SPSEC_SYNC_REFR_TIMEOUT (0xFE0F)");
-    CHECK(p.timesync.is_synchronized == false,
-          "Case 4: is_synchronized becomes false");
-  }
-
-  // Case 5: Refresh interval not exceeded
-  p.timesync.is_synchronized = true;
-  p.timesync.last_successful = t0;
-  p.timesync.refresh_interval_us = UINT64_MAX / 2;
-  p.state_info.last_event = 0xABCD;
-  {
-    signed char ret = participant_check_timesync_refresh(&p);
-    CHECK(ret == 0, "Case 5: timeout not exceeded returns 0");
-    CHECK(p.timesync.is_synchronized == true,
-          "Case 5: is_synchronized stays true");
-    CHECK(p.state_info.last_event == 0xABCD,
-          "Case 5: last_event unchanged (0xABCD)");
-  }
-
-  destroy_test_participant(&p);
+  p.timesync.sync_timeout_us = 0;
+  CHECK(participant_check_sync_timeout(&p) == 0, "4: timeout 0 disables the check");
+  timer_destroy(&p.timer);
 
   if (g_failures) {
     fprintf(stderr, "\n%d timesync_refresh check(s) FAILED\n", g_failures);

@@ -11,12 +11,12 @@
 # included within the root folder of this work.
 #
 
-# Matrix runner across salt lengths, algorithms, and crypto backends.
+# Matrix runner for run_e2e.sh over salt lengths, algorithms (AES-GCM, ASCON-128) and backends (wolfSSL, mbedTLS).
 # Usage: tests/run_e2e_matrix.sh
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+E2E_LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$E2E_LINUX_DIR/participant_env.sh"
 
 CASE_NAMES=()
 CASE_RESULTS=()
@@ -26,7 +26,7 @@ run_case() {
   local name="$1"; shift
   echo
   echo "===== [$name] ====="
-  if "$SCRIPT_DIR/run_e2e.sh" "$@"; then
+  if "$E2E_LINUX_DIR/run_e2e.sh" "$@"; then
     CASE_NAMES+=("$name"); CASE_RESULTS+=("PASS")
   else
     CASE_NAMES+=("$name"); CASE_RESULTS+=("FAIL")
@@ -34,26 +34,20 @@ run_case() {
   fi
 }
 
-# --- salt12 -------------------------------------------------------------------
-SPSEC_BUILD_DIR="$REPO_ROOT/build_salt12" \
-SPSEC_SALT_LEN=12 \
-  run_case "salt12 (aes-gcm)" \
-  --participant-keys "$SCRIPT_DIR/example_keys_salt12.txt"
-
 # --- ASCON-128 (works on the plain default build - the data-plane nonce
 # length is derived per-algorithm at runtime, not a build option) -----------
 SPSEC_BUILD_DIR="$REPO_ROOT/build" \
   run_case "ascon" \
-  --participant-keys "$SCRIPT_DIR/example_keys_short_salt.txt" --algo ascon
+  --participant-keys "$SCRIPT_DIR/example_keys.txt" --algo ascon
 
-# --- participant crypto backend, SALT_LEN=8, AES-GCM ------------------------
+# --- participant crypto backend, AES-GCM ------------------------
 SPSEC_BUILD_DIR="$REPO_ROOT/build" \
   run_case "backend: wolfssl(participant)" \
-  --participant-keys "$SCRIPT_DIR/example_keys_short_salt.txt"
+  --participant-keys "$SCRIPT_DIR/example_keys.txt"
 
 SPSEC_BUILD_DIR="$REPO_ROOT/build_mbedtls" \
   run_case "backend: mbedtls(participant)" \
-  --participant-keys "$SCRIPT_DIR/example_keys_short_salt.txt"
+  --participant-keys "$SCRIPT_DIR/example_keys.txt"
 
 echo
 echo "===== run_e2e_matrix.sh summary ====="

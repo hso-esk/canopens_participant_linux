@@ -9,10 +9,8 @@
  * included within the root folder of this work.
  */
 
-/**
- * @file test_event_loops.c
- * @brief Unit tests for SPsec event loop dispatchers and state transitions.
- */
+/** @file test_event_loops.c
+ * @brief Unit tests for SPsec event loop dispatchers and state transitions. */
 
 /* Must precede any include so unistd.h exposes usleep() under -std=c11. */
 #ifndef _DEFAULT_SOURCE
@@ -197,7 +195,7 @@ static void test_session_timeout_inactive(void) {
 }
 
 static void test_session_overall_timeout(void) {
-  printf("Testing check_session_timeout: overall session timeout fires...\n");
+  printf("Testing check_session_timeout: inactive session times out...\n");
   Participant p;
   memset(&p, 0, sizeof(p));
   timer_init(&p.timer, 8);
@@ -206,16 +204,14 @@ static void test_session_overall_timeout(void) {
   p.state_info.status = 0x04;
   communication_keys_init(&p.comm_keys);
   p.session.active = true;
-  p.session.start_time = 0;
   p.session.last_activity = 0;
-  p.session.timeout_us = 100; /* 100us total session */
-  p.session.response_timeout_us = 50;
+  p.session.timeout_us = 100; /* 100us without a valid session message */
 
   /* Wait longer than timeout. */
   usleep(2000);
 
   spsec_ret_t ret = check_session_timeout(&p);
-  CHECK(ret < 0, "overall timeout returns negative");
+  CHECK(ret < 0, "session timeout returns negative");
   CHECK(p.session.active == false, "session deactivated on timeout");
   CHECK(p.state_info.last_event == SPSEC_SESS_TIMEOUT,
         "security event is SPSEC_SESS_TIMEOUT");
@@ -224,8 +220,8 @@ static void test_session_overall_timeout(void) {
   timer_destroy(&p.timer);
 }
 
-static void test_session_response_timeout(void) {
-  printf("Testing check_session_timeout: response timeout fires...\n");
+static void test_session_activity_keeps_session_open(void) {
+  printf("Testing check_session_timeout: recent activity keeps session open...\n");
   Participant p;
   memset(&p, 0, sizeof(p));
   timer_init(&p.timer, 8);
@@ -234,18 +230,17 @@ static void test_session_response_timeout(void) {
   p.state_info.status = 0x04;
   communication_keys_init(&p.comm_keys);
   p.session.active = true;
-  p.session.start_time = timer_get_current_time_us(&p.timer);
-  p.session.last_activity = p.session.start_time;
-  p.session.timeout_us = 10000000; /* 10s overall */
-  p.session.response_timeout_us = 50; /* 50us per-response (500us threshold) */
+  p.session.timeout_us = 10000000; /* 10s since last valid message */
+  session_note_activity(&p);
 
-  /* Sleep beyond response timeout but well within overall timeout. */
+  /* Longer than the old 1 s-equivalent idle rule scaled down, well within 10 s. */
   usleep(10000);
 
   spsec_ret_t ret = check_session_timeout(&p);
-  CHECK(ret < 0, "response timeout returns negative");
-  CHECK(p.state_info.last_event == SPSEC_SESS_RESPONSE_TIMEOUT,
-        "security event is SPSEC_SESS_RESPONSE_TIMEOUT");
+  CHECK(ret == SPSEC_SUCCESS, "session within 10 s of last activity stays open");
+  CHECK(p.session.active == true, "session still active");
+  CHECK(p.state_info.last_event != SPSEC_SESS_RESPONSE_TIMEOUT,
+        "server never reports SPSEC_SESS_RESPONSE_TIMEOUT");
 
   communication_keys_destroy(&p.comm_keys);
   timer_destroy(&p.timer);
@@ -288,7 +283,7 @@ int main(void) {
 
   test_session_timeout_inactive();
   test_session_overall_timeout();
-  test_session_response_timeout();
+  test_session_activity_keeps_session_open();
 
   test_state_transition_happy_path();
 

@@ -9,7 +9,21 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec sync broadcast. *)
+(* SPsec ongoing Sync Time Broadcast:
+   Periodic broadcast of network time authenticated under group Communication Key.
+   ProVerif counterpart of sync_broadcast.spthy (Tamarin), for unbounded sessions.
+   Sources: session_loops_common.c (participant_handle_timesync_broadcast),
+            platform/timer.c (timer_set_timestamp).
+
+   The Sync periodically broadcasts its current timer value tim in epoch e,
+   authenticated with a MAC tag derived from ck = hkdf(seed, e).
+   Guarantees proven:
+     - Reachability: honest broadcast and adoption execute.
+     - Broadcast authenticity: any timer value accepted by a receiver was
+       authentically broadcast by the Sync (external attacker cannot forge broadcasts).
+     - Because broadcast messages lack receiver-specific randoms, non-injective
+       correspondence holds while replay/rollback across the unsegmented timeline
+       remains an inherent limitation documented in the specification and PoC. *)
 
 free c: channel.
 

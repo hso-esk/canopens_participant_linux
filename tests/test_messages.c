@@ -9,7 +9,9 @@
  * included within the root folder of this work.
  */
 
-// Regression tests for message constructors, destructors, and parsers.
+// Tests for ctor/dtor/parse in messages_handshake.c, messages_register.c, messages_session.c:
+// lifecycle, data copy, round-trip parsing, ASan-safe memory handling.
+
 #include "messages.h"
 #include "spsec_common.h"
 
@@ -251,7 +253,7 @@ static void test_register(void) {
   }
 }
 
-/* Test group: session messages */
+/* Test group: session messages (time sync, app data, heartbeat, etc.) */
 static void test_session(void) {
   fprintf(stderr, "\n=== Session Messages ===\n");
 
@@ -274,7 +276,7 @@ static void test_session(void) {
   for (int i = 0; i < 8; i++) {
     timestamp[i] = (uint8_t)(i + 40);
   }
-  uint8_t csalt_data[4] = {0x11, 0x22, 0x33, 0x44};
+  uint8_t csalt_data[CSALT_LEN] = {0x11, 0x22, 0x33, 0x44};  /* CSALT_LEN bytes are copied */
   uint8_t auth_tag[AUTH_TAG_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11};
 
   SPsecTimeSyncResponse *ts_resp_ptr = timesyncresponse_new(timestamp, csalt_data, auth_tag, AUTH_TAG_SIZE, 77);
@@ -390,8 +392,25 @@ static void test_session(void) {
   }
 }
 
+/* Test group: type-aware content free; a plain free() of nested segment buffers leaked them (run
+ * with -DSANITIZE=address). */
+static void test_free_content(void) {
+  uint8_t data[48];
+  memset(data, 0x5a, sizeof(data));
+  SPsecMessage *w = spsecmessage_new(MSGTYPE_CLIENT_WRITE_SEGMENT,
+                                     spsecwritesegmentrequest_new(121, 7, data, sizeof(data)));
+  CHECK(w && w->msg_content_ptr, "write segment message created");
+  spsecmessage_free_content(w);
+  CHECK(!w->msg_content_ptr, "content freed and cleared");
+  spsecmessage_free(w);
+  spsecmessage_dispose(spsecmessage_new(MSGTYPE_CLIENT_WRITE_SEGMENT,
+                                        spsecwritesegmentrequest_new(121, 9, data, 8)));
+  spsecmessage_free_content(NULL);
+}
+
 int main(void) {
   configure_logging("CRITICAL");
+  test_free_content();
 
   test_handshake();
   test_register();

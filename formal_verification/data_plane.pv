@@ -9,7 +9,21 @@
  * included within the root folder of this work.
  *)
 
-(* ProVerif model: SPsec data plane. *)
+(* SPsec data plane: group communication with Communication Keys derived from Seed Key.
+   ProVerif counterpart of data_plane.spthy (Tamarin), for unbounded sessions.
+   Sources: participant_keys.c (communication_keys_update), session_crypto.c.
+
+   Key derivation:
+     Communication Key ck(e) = hkdf(seed, (epoch, csalt))
+   Frame format:
+     canid, ts, aead(ck(e), (ts, canid, ksalt), payload, (canid, len))
+
+   Guarantees proven:
+     - Group authenticity: any accepted frame in uncompromised epochs is produced
+       by a legitimate group member.
+     - Payload confidentiality: payloads in uncompromised epochs remain secret,
+       even in the presence of leaked Communication Keys from past/other epochs
+       (key rollover damage bounding). *)
 
 free c: channel.
 

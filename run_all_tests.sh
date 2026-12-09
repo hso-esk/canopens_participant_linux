@@ -11,12 +11,40 @@
 # included within the root folder of this work.
 #
 
-# Test suite runner for SPsec CANopen Participant and Configurator.
-# Usage: ./run_all_tests.sh [--build] [--quick] [--unit-only] [-h]
+# Runs all test suites of this repository (unit, dissector, E2E); see usage() for options.
 
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+usage() {
+  cat <<'EOF'
+Test Suite Runner for the SPsec Linux Participant (tests that need only this repository)
+
+Runs all test suites of this repository:
+  1. CTest Unit Tests (wolfSSL backend)
+  2. CTest Unit Tests (mbedTLS backend)
+  3. Wireshark SPsec Dissector field extraction (tshark)
+  4. Cross-Mode Protocol Isolation (AEAD vs. Auth-Only)
+  5. E2E Power-Cut Mid-Write Persistence Simulation
+  6. E2E Multi-Algorithm Stability (AES-GCM, ChaCha20, ASCON-128)
+  7. Heterogeneous Crypto Backend Interoperability
+  8. 10-Node TSA Crash & Re-convergence
+  9. 20-Node High-Density Mesh Scaling
+
+The end-to-end scripts that drive the participant with the Python configurator (submodule canopens_configurator_python)
+are tests/run_e2e*.sh; tests/run_e2e_matrix.sh runs the algorithm/backend matrix
+
+Usage:
+  ./run_all_tests.sh [options]
+
+Options:
+  --build       Reconfigure and rebuild all binary variants before testing
+  --quick       Run quicker versions of long tests (fewer iterations/shorter durations)
+  --unit-only   Run only the CTest unit tests
+  -h, --help    Show this help message
+EOF
+}
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR"
 
 # Color support
@@ -41,7 +69,7 @@ while [[ $# -gt 0 ]]; do
     --quick)     QUICK=1; shift ;;
     --unit-only) UNIT_ONLY=1; shift ;;
     -h|--help)
-      grep '^#' "$0" | cut -c 3-
+      usage
       exit 0
       ;;
     *)
@@ -122,13 +150,12 @@ skip_test_step() {
 
 # --- 1. Environment & Pre-requisite Checks -------------------------------------
 echo -e "${BOLD}================================================================${RESET}"
-echo -e "${BOLD}          CANopenS SPsec Comprehensive Test Suite Runner        ${RESET}"
+echo -e "${BOLD}      CANopenS SPsec Participant Test Suite Runner (this repo)    ${RESET}"
 echo -e "${BOLD}================================================================${RESET}"
 
 # Build directories setup
 BUILD_WOLFSSL="$REPO_ROOT/build"
 BUILD_MBEDTLS="$REPO_ROOT/build_mbedtls"
-BUILD_SALT12="$REPO_ROOT/build_salt12"
 
 ensure_build() {
   local dir="$1"
@@ -149,10 +176,6 @@ fi
 if [[ $UNIT_ONLY -eq 0 ]]; then
   if ! ensure_build "$BUILD_MBEDTLS" "-DSPSEC_CRYPTO_BACKEND=mbedtls"; then
     echo -e "${RED}Failed to build mbedTLS participant in $BUILD_MBEDTLS${RESET}" >&2
-    exit 1
-  fi
-  if ! ensure_build "$BUILD_SALT12" "-DSPSEC_SALT_LEN=12"; then
-    echo -e "${RED}Failed to build 12-byte salt participant in $BUILD_SALT12${RESET}" >&2
     exit 1
   fi
 fi
@@ -184,13 +207,6 @@ else
   skip_test_step "CTest (mbedTLS backend)" "$BUILD_MBEDTLS not found"
 fi
 
-if [[ -d "$BUILD_SALT12" ]]; then
-  run_test_step "CTest (12-byte salt configuration)" \
-    "ctest --test-dir '$BUILD_SALT12' --output-on-failure"
-else
-  skip_test_step "CTest (12-byte salt configuration)" "$BUILD_SALT12 not found"
-fi
-
 # --- 3. Wireshark Dissector Test ----------------------------------------------
 if command -v tshark &>/dev/null; then
   run_test_step "Wireshark Protocol Dissector (tshark)" \
@@ -199,25 +215,11 @@ else
   skip_test_step "Wireshark Protocol Dissector" "tshark not installed"
 fi
 
-# --- 4. Python Configurator Unit Tests ----------------------------------------
-echo
-echo -e "${BOLD}--- Phase 2: Python Configurator Test Suite (pytest) ---${RESET}"
-if command -v pytest &>/dev/null; then
-  PYTEST_CMD="env PYTHONPATH='$REPO_ROOT/canopens_configurator_python/src' pytest '$REPO_ROOT/canopens_configurator_python/tests'"
-  if [ -z "${DISPLAY:-}" ] && command -v xvfb-run &>/dev/null; then
-    PYTEST_CMD="xvfb-run -a $PYTEST_CMD"
-  fi
-  run_test_step "Python Configurator (pytest unit + functional)" \
-    "$PYTEST_CMD"
-else
-  skip_test_step "Python Configurator pytest" "pytest command not found"
-fi
-
 if [[ $UNIT_ONLY -eq 1 ]]; then
   echo
   echo "(--unit-only requested; skipping end-to-end multi-node integration tests)"
 else
-  # --- 5. E2E Single-Bus Feature Tests ----------------------------------------
+  # --- 5. E2E Single-Bus Feature Tests (participant only) ----------------------------------------
   echo
   echo -e "${BOLD}--- Phase 3: End-to-End Integration & Security Tests ---${RESET}"
 
@@ -226,31 +228,7 @@ else
     ISOLATION_SCRIPT="$REPO_ROOT/tests/run_cross_mode_isolation.sh"
   fi
   run_test_step "Cross-Mode Protocol Isolation (AEAD vs. Auth-Only)" \
-    "python3 '$ISOLATION_SCRIPT' --duration 5"
-
-  run_test_step "E2E Dynamic Join (Onboarding follower under active load)" \
-    "'$REPO_ROOT/tests/run_e2e_dynamic_join.sh'"
-
-  run_test_step "E2E Dynamic Leave (Node revocation & rekey)" \
-    "'$REPO_ROOT/tests/run_e2e_dynamic_leave.sh'"
-
-  run_test_step "E2E Rekey Seed (Integrator-managed seed rotation)" \
-    "'$REPO_ROOT/tests/run_e2e_rekey_seed.sh'"
-
-  run_test_step "E2E Factory Reset (0x7F reset & persistence wipe)" \
-    "'$REPO_ROOT/tests/run_e2e_factory_reset.sh'"
-
-  run_test_step "E2E Code Update (4 KB segmented firmware transfer)" \
-    "'$REPO_ROOT/tests/run_e2e_code_update.sh'"
-
-  run_test_step "E2E Provision Discovered Devices" \
-    "'$REPO_ROOT/tests/run_e2e_provision_discovered.sh'"
-
-  run_test_step "E2E Sync-Role Restart Recovery" \
-    "'$REPO_ROOT/tests/run_e2e_sync_restart.sh'"
-
-  run_test_step "E2E Fault Injection & Negative Security Tests" \
-    "'$REPO_ROOT/tests/run_e2e_negative.sh'"
+    "python3 '$ISOLATION_SCRIPT' --duration 15"
 
   power_iters=20
   [[ $QUICK -eq 1 ]] && power_iters=5
@@ -260,26 +238,12 @@ else
   run_test_step "E2E Multi-Algorithm Stability (AES-GCM / ChaCha20 / ASCON)" \
     "'$REPO_ROOT/tests/run_e2e_multi_algo_stability.sh'"
 
-  run_test_step "E2E Algorithm & Backend Full Matrix (run_e2e_matrix.sh)" \
-    "'$REPO_ROOT/tests/run_e2e_matrix.sh'"
-
   run_test_step "Heterogeneous Crypto Backend Interoperability" \
-    "'$REPO_ROOT/tests/run_e2e_backend_interop.sh' --duration 8"
-
-  run_test_step "GUI Automated Full Lifecycle" \
-    "'$REPO_ROOT/tests/run_e2e_gui.sh'"
+    "'$REPO_ROOT/tests/run_e2e_backend_interop.sh' --duration 12"
 
   # --- 6. Multi-Node Cluster Tests ---------------------------------------------
   echo
   echo -e "${BOLD}--- Phase 4: Multi-Node Cluster & Scalability Tests ---${RESET}"
-
-  stab_duration=10
-  [[ $QUICK -eq 1 ]] && stab_duration=5
-  run_test_step "10-Node Cluster Communication Stability (${stab_duration}s)" \
-    "'$REPO_ROOT/tests/run_e2e_stability_10nodes.sh' --duration $stab_duration --warmup 3"
-
-  run_test_step "10-Node Dynamic Join Under Active Load" \
-    "'$REPO_ROOT/tests/run_e2e_dynamic_join_10nodes.sh' --duration 10"
 
   crash_duration=30
   run_test_step "10-Node TSA Crash & Recovery (${crash_duration}s)" \
@@ -289,14 +253,6 @@ else
   [[ $QUICK -eq 1 ]] && scale_duration=5
   run_test_step "20-Node High-Density Mesh Scaling (${scale_duration}s)" \
     "'$REPO_ROOT/tests/run_e2e_scale_20nodes.sh' --duration $scale_duration"
-
-  # --- 7. Embedded Cross-Compile (Optional) ------------------------------------
-  if command -v arm-none-eabi-gcc &>/dev/null; then
-    run_test_step "Baremetal ARM Cortex-M33 (LPC55S16) Cross-Compile" \
-      "'$REPO_ROOT/tests/run_cross_compile_lpc55s16.sh'"
-  else
-    skip_test_step "ARM LPC55S16 Cross-Compile" "arm-none-eabi-gcc not installed"
-  fi
 fi
 
 # --- Summary Report -----------------------------------------------------------

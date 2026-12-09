@@ -11,7 +11,7 @@
 # included within the root folder of this work.
 #
 
-# Multi-algorithm stability test comparing AES-GCM, ChaCha20, and ASCON.
+# Runs the same traffic with 4 participants under each AEAD algorithm and reports per-algorithm throughput.
 # Usage: tests/run_e2e_multi_algo_stability.sh [--keep]
 
 set -uo pipefail
@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${SPSEC_BUILD_DIR:-$REPO_ROOT/build}"
 PARTICIPANT_BIN="$BUILD_DIR/spsec_participant"
-KEYS_FILE="$SCRIPT_DIR/example_keys_short_salt.txt"
+KEYS_FILE="$SCRIPT_DIR/example_keys.txt"
 DURATION=15
 KEEP=0
 
