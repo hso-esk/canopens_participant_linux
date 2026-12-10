@@ -139,12 +139,57 @@ ASCON-128 is only implemented in the wolfSSL backend — a `--ascon` run needs t
 > of which crypto backend you choose. The license obligations described above apply to
 > **compiled binaries** that you distribute, not to this repository itself.
 
+## FLM virtual device (`scripts/flm_virtual_device.sh`)
+
+The participant with FLM and the `lpc55s16` layout on virtual CAN is the virtual SPsec device the `learn` command of flm-backend-hawkbit and
+flm-backend-mender shows by default. `scripts/flm_virtual_device.sh start --psk-file F --kek-file F` builds it (cmake, `out/flm-virtual-device/build`), starts
+it as PID 121 on vcan5 (secure bus) / vcan6, provisions it with the Python configurator (`tests/configurator_env.sh`: the submodule `canopens_configurator_python`,
+`SPSEC_CONFIGURATOR_SRC` or a sibling checkout; bus keys `tests/example_keys.txt` or `SPSEC_KEYS_FILE`) and waits until it answers. It stays attached to the
+terminal and shows the log live; Ctrl+C or closing the terminal stops the device; a device already running is attached to, not
+started again. The terminal shows the events (FLM staging, reset, swap, trial, confirm, receipt; warnings, errors); `--full` every
+line. `logs --events` (with `-f`: follow) shows the same from another terminal. `start --detach` runs it in the background instead
+(until `stop`). Also `status` (installed version: running, read over the bus, read-only; stopped, the version of its storage as read at
+its last stop or run, 0 after `reset`),
+`logs`, `stop` (the version stays), `reset` (stop and delete the storage). Options `--pid`, `--if`, `--insecure-if`, `--dir`. It never runs sudo (it prints
+the vcan command) and refuses when another participant with the same PID listens on the same interface. Test: ctest `flm_virtual_device_args`.
+
+## Code updates with FLM: memory layout (`SPSEC_WITH_FLM=ON`)
+
+FLM comes from the submodule `external/flm-core`, which is not public yet. `.gitmodules` marks it
+`update = none`: clones skip it, also with `--recurse-submodules`, and the default build has no FLM. With access to its
+repository, `cmake -DSPSEC_WITH_FLM=ON` fetches it by itself when it is missing (`git submodule update --init --checkout external/flm-core`),
+or `-DFLM_CODE_DIR=<flm-core tree>` names another checkout.
+
+The participant stages D2h code updates with FLM-Update and installs them with FLM-Boot at power-up (key and flash settings:
+`platform/flm_port.c`). The flash is a file (`<storage>/flm_flash.bin`, or `SPSEC_FLM_FLASH_FILE`) and has one of two memory layouts:
+
+| Layout | What | For |
+|---|---|---|
+| `host` (default) | flm-core's test layout: 256 KiB NOR file, 4 KiB sectors, component 0 (64 KiB) and 1 (16 KiB), copy mode, fallback image | FLM's own tests, small test payloads |
+| `lpc55s16` | the LPC55S16 board's layout (swap mode, 512-byte pages programmed once per erase, state, plan and manifest pages): images up to 99,328 bytes, one component | the board's firmware images (for example `spsec_lpc55s16_p121.bin`, 84,360 bytes), updated by the same FLM process as the board |
+
+Choose it with the CMake option `-DSPSEC_FLM_LAYOUT=host|lpc55s16` (default of the build) or at run time with the environment variable
+`SPSEC_FLM_LAYOUT` (wins over the build). With `lpc55s16` the install is a swap, as on the board: FLM-Boot (run at power-up in this process)
+swaps the staged image into slot A and starts it on trial; the participant confirms it after `SPSEC_FLM_SELFTEST_S` seconds (default 10)
+of its main loop, and FLM-Boot swaps the old image back when it is started `FLM_TRIAL_BOOTS` (3) times without confirmation. There is
+no image to run on Linux: the update is a file in the flash file (the log line "FLM swap: running slot A, on trial ..."). The start log
+line names the layout: `FLM enabled: flash <file> (layout lpc55s16, swap mode, 512-byte pages), ...`.
+
+**Storage note.** A flash file belongs to the layout it was written with. A file of another size (the host file is 262,144 bytes, the
+lpc55s16 file 231,424 bytes) is refused at start with a message and left untouched; remove it (this erases the installed-version state)
+or set `SPSEC_FLM_LAYOUT` back. A fresh storage directory works with either layout. The numbers of `lpc55s16`
+(`platform/flm_layout_lpc55s16.h`) are a copy of the board's `lpc_flm_layout.h`; the ctest `flm_layout_drift` compares them when the board
+checkout is next to this one (`-DSPSEC_LPC55S16_REPO=<dir>`, default `../spsec-participant-lpc55s16`) and is skipped otherwise.
+Tests: `flm_layout_lpc55s16` (84,360 byte install with trial and confirm, revert, the largest image 99,328 bytes, 99,329 bytes refused,
+storage of the other layout refused). The end-to-end run with the real image is outside this repository.
+
 ## Quickstart
 
 1. **Clone** the repository and initialise only the submodules the build needs, one by one (never `--recursive`: that
    pulls wolfSSL, about 1.1 GB, and nested submodules nothing here uses):
    ```bash
    git submodule update --init common platform spsec_participant spsec_can_protocol external/mbedtls
+   git submodule update --init --checkout external/flm-core   # only for -DSPSEC_WITH_FLM=ON (code updates), see below
    git submodule update --init external/wolfssl        # optional: the wolfSSL backend (default) and ASCON-128
    ```
 2. **Provision CAN interfaces.** For virtual testing run `sudo ./setup_vcan.sh`: it creates `vcan0` to `vcan10` (MTU 72);

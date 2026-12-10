@@ -13,6 +13,10 @@
 [submodule "canopens_configurator_python"]
 	path = canopens_configurator_python
 	url = https://github.com/hso-esk/canopens_configurator_python.git
+[submodule "external/flm-core"]
+	path = external/flm-core
+	url = https://gitlab.ivesk.hs-offenburg.de/ivesk/research-projects/flm/flm-core.git
+	update = none
 [submodule "external/mbedtls"]
 	path = external/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls.git

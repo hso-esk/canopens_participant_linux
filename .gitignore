@@ -281,3 +281,6 @@ test_*_data/
 run/
 
 .venv/
+
+# the virtual device of scripts/flm_virtual_device.sh (build, storage, log)
+out/

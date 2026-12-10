@@ -296,6 +296,73 @@ add_library(spsec_core STATIC
 )
 target_link_libraries(spsec_core PUBLIC ${SPSEC_BACKEND_LIBS} ${PLATFORM_LIBS})
 
+# ─────────────────────────────────────────────────────────────────────────────
+# FLM behind the code update registers (D2h staged as SUIT, D3h status)
+# ─────────────────────────────────────────────────────────────────────────────
+option(SPSEC_WITH_FLM "Stage D2h code updates with FLM-Update / FLM-Boot (SUIT envelopes)" OFF)
+option(SPSEC_FLM_RECEIPTS "FLM install receipts through D4h/D5h (FLM ADR 0037, 0043)" ON)
+# SPSEC_FLM_LAYOUT: the FLM memory layout the Linux participant starts with (runtime override: environment SPSEC_FLM_LAYOUT).
+#   host      flm-core's test layout (port/host/host_layout.h): 256 KiB NOR file, 4 KiB sectors, two components, copy mode
+#   lpc55s16  the LPC55S16 board's layout (platform/flm_layout_lpc55s16.h): swap mode, 512-byte pages, images up to 99,328 bytes
+set(SPSEC_FLM_LAYOUT "host" CACHE STRING "FLM memory layout of the Linux participant: host | lpc55s16")
+set_property(CACHE SPSEC_FLM_LAYOUT PROPERTY STRINGS host lpc55s16)
+if(NOT SPSEC_FLM_LAYOUT STREQUAL "host" AND NOT SPSEC_FLM_LAYOUT STREQUAL "lpc55s16")
+    message(FATAL_ERROR "SPSEC_FLM_LAYOUT must be host or lpc55s16, not '${SPSEC_FLM_LAYOUT}'")
+endif()
+option(SPSEC_FLM_RECEIPT_KEY "Device receipt key K_dr (SPSEC_FLM_RECEIPT_KEY_FILE): receipts for HSS-LMS devices (FLM ADR 0044)" ON)
+# FLM_CODE_DIR: the flm-core tree; default the pinned git submodule external/flm-core (flm-core)
+set(_FLM_CORE_SUBMODULE "${CMAKE_CURRENT_SOURCE_DIR}/external/flm-core")
+if(EXISTS "${_FLM_CORE_SUBMODULE}/include/flm/flm_envelope.h")
+    set(FLM_CODE_DIR "${_FLM_CORE_SUBMODULE}" CACHE PATH "FLM source tree (flm-core; default external/flm-core)")
+else()
+    set(FLM_CODE_DIR "" CACHE PATH "FLM source tree (flm-core; default external/flm-core)")
+endif()
+if(SPSEC_WITH_FLM)
+    # external/flm-core is not public yet. .gitmodules marks it update = none, so clones skip it;
+    # with access to its repository the first configure with FLM fetches it.
+    if(FLM_CODE_DIR STREQUAL "" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        message(STATUS "FLM: fetching the submodule external/flm-core (needs access to its repository)")
+        execute_process(COMMAND git submodule update --init --checkout external/flm-core
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE _flm_fetch)
+        if(_flm_fetch EQUAL 0 AND EXISTS "${_FLM_CORE_SUBMODULE}/include/flm/flm_envelope.h")
+            set(FLM_CODE_DIR "${_FLM_CORE_SUBMODULE}" CACHE PATH "FLM source tree (flm-core; default external/flm-core)" FORCE)
+        endif()
+    endif()
+    if(NOT EXISTS "${FLM_CODE_DIR}/include/flm/flm_envelope.h")
+        message(FATAL_ERROR "SPSEC_WITH_FLM needs flm-core, which is not public yet: "
+            "git submodule update --init --checkout external/flm-core, or -DFLM_CODE_DIR=<flm-core tree>")
+    endif()
+    # Compiled here rather than via add_subdirectory, so FLM's own tests stay
+    # out of this project's ctest run.
+    add_library(spsec_flm STATIC
+        ${FLM_CODE_DIR}/src/flm_state.c
+        ${FLM_CODE_DIR}/src/flm_update.c
+        ${FLM_CODE_DIR}/src/flm_boot.c
+        ${FLM_CODE_DIR}/src/flm_envelope.c
+        ${FLM_CODE_DIR}/crypto/flm_sha256.c
+        ${FLM_CODE_DIR}/crypto/flm_lms.c
+        ${FLM_CODE_DIR}/crypto/flm_aes.c
+        ${FLM_CODE_DIR}/verify/flm_cbor.c
+        ${FLM_CODE_DIR}/verify/verify_suit.c
+        ${FLM_CODE_DIR}/port/host/hal_file_flash.c
+        ${FLM_CODE_DIR}/port/paged/flm_page_flash.c
+    )
+    target_include_directories(spsec_flm PUBLIC
+        ${FLM_CODE_DIR}/include ${FLM_CODE_DIR}/crypto ${FLM_CODE_DIR}/verify ${FLM_CODE_DIR}/port/host ${FLM_CODE_DIR}/port/paged
+        PRIVATE ${FLM_CODE_DIR}/src)
+    set_target_properties(spsec_flm PROPERTIES C_STANDARD 99)
+    target_sources(spsec_core PRIVATE spsec_participant/participant_flm.c ${SPSEC_PLATFORM_FLM_SOURCES})
+    target_compile_definitions(spsec_core PUBLIC SPSEC_WITH_FLM=1)
+    target_compile_definitions(spsec_core PRIVATE SPSEC_FLM_LAYOUT_DEFAULT="${SPSEC_FLM_LAYOUT}")
+    if(SPSEC_FLM_RECEIPTS)
+        target_compile_definitions(spsec_core PUBLIC SPSEC_FLM_RECEIPTS=1)
+        if(SPSEC_FLM_RECEIPT_KEY)
+            target_compile_definitions(spsec_core PUBLIC SPSEC_FLM_RECEIPT_KEY=1)
+        endif()
+    endif()
+    target_link_libraries(spsec_core PUBLIC spsec_flm)
+    message(STATUS "FLM: D2h staged through FLM-Update, sources ${FLM_CODE_DIR}")
+endif()
 if(SPSEC_BACKEND_DEFINES)
     target_compile_definitions(spsec_core PUBLIC ${SPSEC_BACKEND_DEFINES})
 endif()
@@ -329,6 +396,12 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
         add_executable(fuzz_secure_loop tests/fuzz/fuzz_secure_loop.c)
         target_link_libraries(fuzz_secure_loop spsec_core)
         target_link_options(fuzz_secure_loop PRIVATE -fsanitize=fuzzer -Wl,--wrap=participant_channel_receive)
+        if(SPSEC_WITH_FLM AND SPSEC_FLM_RECEIPTS)
+            # The install receipt registers D4h/D5h (FLM ADR 0037, 0043) in any order, session and length.
+            add_executable(fuzz_flm_receipt tests/fuzz/fuzz_flm_receipt.c)
+            target_link_libraries(fuzz_flm_receipt spsec_core)
+            target_link_options(fuzz_flm_receipt PRIVATE -fsanitize=fuzzer)
+        endif()
     endif()
     add_executable(test_crypto tests/test_crypto.c)
     target_link_libraries(test_crypto spsec_core)
@@ -392,6 +465,33 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
     add_executable(test_register_write_code_update tests/test_register_write_code_update.c)
     target_link_libraries(test_register_write_code_update spsec_core)
     add_test(NAME register_write_code_update COMMAND test_register_write_code_update)
+
+    if(SPSEC_WITH_FLM)
+        add_executable(test_participant_flm tests/test_participant_flm.c
+            tests/support/suit_test_builder.c tests/support/lms_test_signer.c)
+        target_include_directories(test_participant_flm PRIVATE tests/support)
+        target_link_libraries(test_participant_flm spsec_core)
+        add_test(NAME participant_flm COMMAND test_participant_flm)
+
+        # the layout "lpc55s16": the board's firmware images (swap mode, 512-byte pages) through the participant's FLM port
+        add_executable(test_flm_layout_lpc55s16 tests/test_flm_layout_lpc55s16.c
+            tests/support/suit_test_builder.c tests/support/lms_test_signer.c)
+        target_include_directories(test_flm_layout_lpc55s16 PRIVATE tests/support)
+        target_link_libraries(test_flm_layout_lpc55s16 spsec_core)
+        add_test(NAME flm_layout_lpc55s16 COMMAND test_flm_layout_lpc55s16)
+
+        # the copy of the board's numbers against the board's lpc_flm_layout.h; skipped (77) without the board checkout
+        set(SPSEC_LPC55S16_REPO "${CMAKE_CURRENT_SOURCE_DIR}/../spsec-participant-lpc55s16" CACHE PATH
+            "checkout of the LPC55S16 participant repository (the layout drift test; optional)")
+        add_executable(test_flm_layout_drift tests/test_flm_layout_drift.c)
+        target_link_libraries(test_flm_layout_drift spsec_core)
+        if(EXISTS "${SPSEC_LPC55S16_REPO}/platform/lpc_flm_layout.h")
+            target_include_directories(test_flm_layout_drift PRIVATE "${SPSEC_LPC55S16_REPO}/platform")
+            target_compile_definitions(test_flm_layout_drift PRIVATE SPSEC_BOARD_LAYOUT_PRESENT=1)
+        endif()
+        add_test(NAME flm_layout_drift COMMAND test_flm_layout_drift)
+        set_tests_properties(flm_layout_drift PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     add_executable(test_nvol_storage_binary tests/test_nvol_storage_binary.c)
     target_link_libraries(test_nvol_storage_binary spsec_core)
@@ -532,6 +632,10 @@ if(spsec_platform_lower STREQUAL "linux" AND SPSEC_BUILD_TESTS)
         add_test(NAME formal_verification COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/formal_verification/run_proofs.sh)
         set_tests_properties(formal_verification PROPERTIES TIMEOUT 900)
     endif()
+
+    # scripts/flm_virtual_device.sh (the virtual SPsec device for learn of the backends): argument handling and refusals, fake ip and ps
+    add_test(NAME flm_virtual_device_args COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_flm_virtual_device_test.sh)
+    set_tests_properties(flm_virtual_device_args PROPERTIES TIMEOUT 300)
 
     find_program(TSHARK_BIN tshark)
     if(TSHARK_BIN)
