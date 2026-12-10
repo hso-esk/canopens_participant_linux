@@ -164,8 +164,8 @@ stop_own() {
 }
 build() {
     command -v cmake >/dev/null || die "cmake is needed to build the participant (CMake >= 3.20, a C compiler, ninja or make)"
-    [[ -f "$REPO_ROOT/external/flm-core/include/flm/flm_envelope.h" && -f "$REPO_ROOT/external/mbedtls/CMakeLists.txt" ]] ||
-        die "the submodules are missing: git -C $REPO_ROOT submodule update --init external/flm-core external/mbedtls common platform spsec_participant spsec_can_protocol"
+    [[ -f "$REPO_ROOT/external/mbedtls/CMakeLists.txt" && -f "$REPO_ROOT/spsec_participant/participant_flm.c" ]] ||
+        die "the submodules are missing: git -C $REPO_ROOT submodule update --init external/mbedtls common platform spsec_participant spsec_can_protocol"
     say "building the participant with FLM, layout lpc55s16 (log: $DIR/build.log)"
     local path; path="$(echo "$PATH" | tr ':' '\n' | grep -v -i conda | paste -sd:)"      # a conda linker breaks the build
     ( export PATH="$path"
